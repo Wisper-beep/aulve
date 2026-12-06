@@ -1,5 +1,5 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import { type AulveApi, type EngineState, IPC, type LogLine } from '../shared/api.js';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { type AulveApi, type EngineState, IPC, type LogLine, type OpenProject } from '../shared/api.js';
 
 const api: AulveApi = {
   app: {
@@ -16,6 +16,19 @@ const api: AulveApi = {
     current: () => ipcRenderer.invoke(IPC.projectCurrent),
     reveal: (dir) => ipcRenderer.invoke(IPC.projectReveal, dir),
     forgetRecent: (dir) => ipcRenderer.invoke(IPC.projectForgetRecent, dir),
+    onChanged: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, project: OpenProject | null) => listener(project);
+      ipcRenderer.on(IPC.projectChangedEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.projectChangedEvent, handler);
+    },
+  },
+  media: {
+    importInteractive: (mode) => ipcRenderer.invoke(IPC.mediaImportInteractive, mode),
+    importFiles: (paths, mode) => ipcRenderer.invoke(IPC.mediaImportFiles, paths, mode),
+    pathForFile: (file) => webUtils.getPathForFile(file),
+    list: () => ipcRenderer.invoke(IPC.mediaList),
+    timeline: (id) => ipcRenderer.invoke(IPC.mediaTimeline, id),
+    peaks: (id) => ipcRenderer.invoke(IPC.mediaPeaks, id),
   },
   engine: {
     state: () => ipcRenderer.invoke(IPC.engineState),

@@ -1,0 +1,131 @@
+import {
+  Badge,
+  Caption1,
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  SplitButton,
+  Subtitle2,
+  makeStyles,
+  mergeClasses,
+  tokens,
+  type MenuButtonProps,
+} from '@fluentui/react-components';
+import { ArrowImport20Regular, MusicNote220Regular, Video20Regular } from '@fluentui/react-icons';
+import { type DragEvent, useState } from 'react';
+import type { ImportMode, MediaItem } from '../../../shared/api';
+import { useI18n } from '../i18n';
+import { formatFps } from './common';
+
+const useStyles = makeStyles({
+  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}` },
+  list: { flexGrow: 1, overflowY: 'auto', padding: `0 ${tokens.spacingHorizontalXS} ${tokens.spacingVerticalS}`, display: 'flex', flexDirection: 'column', gap: '2px' },
+  dropActive: { outline: `2px dashed ${tokens.colorBrandStroke1}`, outlineOffset: '-4px' },
+  item: {
+    display: 'grid',
+    gridTemplateColumns: '20px 1fr',
+    columnGap: tokens.spacingHorizontalS,
+    alignItems: 'start',
+    textAlign: 'left',
+    width: '100%',
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalS}`,
+    border: 'none',
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: 'transparent',
+    color: tokens.colorNeutralForeground1,
+    cursor: 'pointer',
+    ':hover': { backgroundColor: tokens.colorSubtleBackgroundHover },
+  },
+  selected: { backgroundColor: tokens.colorSubtleBackgroundSelected, ':hover': { backgroundColor: tokens.colorSubtleBackgroundSelected } },
+  icon: { color: tokens.colorNeutralForeground3, paddingTop: '1px' },
+  name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: tokens.fontSizeBase300 },
+  meta: { color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase100 },
+  empty: { padding: tokens.spacingHorizontalM, color: tokens.colorNeutralForeground3 },
+});
+
+export interface MediaPanelProps {
+  items: MediaItem[];
+  activeId: string | null;
+  onSelect: (id: string) => void;
+  onImport: (mode: ImportMode) => void;
+  onDropFiles: (paths: string[]) => void;
+}
+
+export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }: MediaPanelProps) {
+  const styles = useStyles();
+  const { t } = useI18n();
+  const [dragging, setDragging] = useState(false);
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const paths = Array.from(e.dataTransfer.files)
+      .map((f) => window.aulve.media.pathForFile(f))
+      .filter(Boolean);
+    if (paths.length > 0) onDropFiles(paths);
+  };
+
+  return (
+    <>
+      <div className={styles.header}>
+        <Subtitle2>{t('media.title')}</Subtitle2>
+        <Menu positioning="below-end">
+          <MenuTrigger disableButtonEnhancement>
+            {(triggerProps: MenuButtonProps) => (
+              <SplitButton size="small" icon={<ArrowImport20Regular />} menuButton={triggerProps} primaryActionButton={{ onClick: () => onImport('link') }} data-testid="import-media">
+                {t('media.import')}
+              </SplitButton>
+            )}
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem onClick={() => onImport('link')}>{t('media.importLink')}</MenuItem>
+              <MenuItem onClick={() => onImport('copy')}>{t('media.importCopy')}</MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
+      </div>
+      <div
+        className={mergeClasses(styles.list, dragging && styles.dropActive)}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+        data-testid="media-list"
+      >
+        {items.length === 0 && <Caption1 className={styles.empty}>{t('media.empty')}</Caption1>}
+        {items.map((m) => (
+          <button
+            key={m.ref.id}
+            type="button"
+            className={mergeClasses(styles.item, m.ref.id === activeId && styles.selected)}
+            onClick={() => onSelect(m.ref.id)}
+            title={m.absPath}
+            data-testid={`media-item-${m.ref.id}`}
+          >
+            <span className={styles.icon}>{m.summary && !m.summary.hasVideo ? <MusicNote220Regular /> : <Video20Regular />}</span>
+            <span style={{ minWidth: 0 }}>
+              <div className={styles.name}>{m.ref.label ?? m.ref.path}</div>
+              <div className={styles.meta}>
+                {m.ref.id}
+                {m.summary?.width ? ` · ${m.summary.width}×${m.summary.height}` : ''}
+                {m.summary?.nominalFps && !m.summary.vfr ? ` · ${formatFps(m.summary.nominalFps)} fps` : ''}
+                {m.summary?.vfr ? ` · ${t('media.vfr')}` : ''}
+                {m.summary?.frameCount ? ` · ${t('media.frames', { n: String(m.summary.frameCount) })}` : ''}
+              </div>
+              {m.status !== 'ok' && (
+                <Badge appearance="tint" color={m.status === 'missing' ? 'danger' : 'warning'} size="small">
+                  {m.status === 'missing' ? t('media.missing') : t('media.unanalyzed')}
+                </Badge>
+              )}
+            </span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}

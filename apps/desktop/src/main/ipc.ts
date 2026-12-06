@@ -1,8 +1,9 @@
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
-import { isAulveError } from '@aulve/core';
-import { type AppInfo, IPC, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
+import { AulveError, isAulveError } from '@aulve/core';
+import { type AppInfo, IPC, type ImportMode, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
 import type { EngineManager } from './engine/manager.js';
+import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
 
@@ -21,6 +22,23 @@ async function asResult<T>(work: () => Promise<T>): Promise<Result<T>> {
     const err = e as NodeJS.ErrnoException;
     return { ok: false, error: { code: err.code ? `E_FS_${err.code}` : 'E_UNEXPECTED', message: err.message ?? String(e) } };
   }
+}
+
+export function notifyProjectChanged(ctx: AppContext): void {
+  ctx.window()?.webContents.send(IPC.projectChangedEvent, ctx.currentProject);
+}
+
+async function importAndNotify(ctx: AppContext, paths: string[], mode: ImportMode) {
+  const result = await asResult(() =>
+    importMedia(requireProject(ctx), paths, mode === 'copy' ? 'copy' : 'link', (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
+  );
+  if (result.ok && result.value.added.length > 0) notifyProjectChanged(ctx);
+  return result;
+}
+
+function requireProject(ctx: AppContext): OpenProject {
+  if (!ctx.currentProject) throw new AulveError('E_NO_PROJECT', 'No project is open', 'Create or open a project first.');
+  return ctx.currentProject;
 }
 
 export async function openAndRemember(ctx: AppContext, dir: string): Promise<Result<OpenProject>> {
@@ -86,6 +104,32 @@ export function registerIpc(ctx: AppContext): void {
     await shell.openPath(String(dir));
   });
   ipcMain.handle(IPC.projectForgetRecent, (_e, dir: string) => ctx.settings.removeRecent(String(dir)));
+
+  ipcMain.handle(IPC.mediaImportInteractive, async (_e, mode: ImportMode) => {
+    if (!ctx.currentProject) return asResult(async () => requireProject(ctx));
+    const win = ctx.window();
+    const zh = ctx.settings.get().language === 'zh-CN';
+    const options: Electron.OpenDialogOptions = {
+      title: zh ? (mode === 'copy' ? '导入媒体（复制到项目）' : '导入媒体（链接原文件）') : mode === 'copy' ? 'Import media (copy into project)' : 'Import media (link original files)',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: zh ? '视频和音频' : 'Video and audio', extensions: MEDIA_EXTENSIONS },
+        { name: zh ? '所有文件' : 'All files', extensions: ['*'] },
+      ],
+    };
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (picked.canceled || picked.filePaths.length === 0) return null;
+    return importAndNotify(ctx, picked.filePaths, mode);
+  });
+  ipcMain.handle(IPC.mediaImportFiles, (_e, paths: unknown, mode: ImportMode) => {
+    const list = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
+    return importAndNotify(ctx, list, mode);
+  });
+  ipcMain.handle(IPC.mediaList, () => asResult(() => listMedia(requireProject(ctx))));
+  ipcMain.handle(IPC.mediaTimeline, (_e, id: string) => asResult(() => loadTimeline(requireProject(ctx), String(id))));
+  ipcMain.handle(IPC.mediaPeaks, (_e, id: string) =>
+    asResult(() => loadPeaks(requireProject(ctx), String(id), (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs))),
+  );
 
   ipcMain.handle(IPC.engineState, () => ctx.engine.getState());
   ipcMain.handle(IPC.engineLogs, () => ctx.engine.getLogs());

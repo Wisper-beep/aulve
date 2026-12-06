@@ -16,5 +16,6 @@ __pycache__/
 
 # Local runs
 smoke-output/
+e2e-output/
 .DS_Store
 Thumbs.db

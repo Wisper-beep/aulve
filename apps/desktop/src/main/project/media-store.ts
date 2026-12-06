@@ -1,0 +1,221 @@
+/**
+ * Media import and lookup for a project (docs/01-DESIGN.md section 5).
+ * Plain Node. The engine is passed in as a request function so tests can use a real or fake engine.
+ */
+import { constants } from 'node:fs';
+import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  AulveError,
+  type MediaRef,
+  type PeaksFile,
+  PeaksFileSchema,
+  type ProbeFile,
+  ProbeFileSchema,
+  type TimelineFile,
+  TimelineFileSchema,
+  isAulveError,
+} from '@aulve/core';
+import type { ImportMode, ImportReport, MediaItem, MediaSummary, OpenProject } from '../../shared/api.js';
+import { writeManifest } from './project-store.js';
+
+export type EngineRequest = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
+
+interface AnalyzeResult {
+  fingerprint: string;
+  files: { probe: string; timeline: string | null };
+}
+
+export const MEDIA_EXTENSIONS = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'mxf', 'ts', 'mts', 'm2ts', 'wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus'];
+
+/** Path as stored in aulve.json: project-relative with "/" when inside the project, else absolute. */
+export function storedPath(projectDir: string, file: string): string {
+  const rel = relative(projectDir, file);
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel.split(sep).join('/');
+  return resolve(file);
+}
+
+export function absoluteMediaPath(projectDir: string, ref: MediaRef): string {
+  return isAbsolute(ref.path) ? ref.path : resolve(projectDir, ...ref.path.split('/'));
+}
+
+export function nextMediaId(refs: readonly MediaRef[]): string {
+  let max = 0;
+  for (const r of refs) {
+    const m = /^m(\d+)$/.exec(r.id);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `m${max + 1}`;
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Copy into media/ without overwriting: clip.mp4, clip-1.mp4, clip-2.mp4 ... */
+async function copyIntoProject(projectDir: string, file: string): Promise<string> {
+  const dir = join(projectDir, 'media');
+  await mkdir(dir, { recursive: true });
+  const ext = extname(file);
+  const stem = basename(file, ext);
+  for (let n = 0; n < 1000; n++) {
+    const target = join(dir, n === 0 ? `${stem}${ext}` : `${stem}-${n}${ext}`);
+    try {
+      await copyFile(file, target, constants.COPYFILE_EXCL);
+      return target;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+  throw new AulveError('E_COPY_FAILED', `Could not find a free file name for ${basename(file)} in media/`);
+}
+
+function analysisDir(projectDir: string, id: string): string {
+  return join(projectDir, 'analysis', id);
+}
+
+async function readJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(path, 'utf8'));
+}
+
+async function loadAnalysis(projectDir: string, ref: MediaRef): Promise<{ probe: ProbeFile; timeline: TimelineFile | null } | null> {
+  if (!ref.fingerprint) return null;
+  const folder = join(analysisDir(projectDir, ref.id), ref.fingerprint);
+  try {
+    const probe = ProbeFileSchema.parse(await readJson(join(folder, 'probe.json')));
+    const timeline = probe.video === null ? null : TimelineFileSchema.parse(await readJson(join(folder, 'timeline.json')));
+    return { probe, timeline };
+  } catch {
+    return null;
+  }
+}
+
+function summarize(probe: ProbeFile, timeline: TimelineFile | null): MediaSummary {
+  const video = probe.streams.find((s) => s.index === probe.video);
+  const summary: MediaSummary = {
+    fingerprint: probe.fingerprint,
+    format: probe.format,
+    duration: probe.duration,
+    hasVideo: probe.video !== null,
+    hasAudio: probe.audio !== null,
+  };
+  if (video) {
+    if (video.width !== undefined) summary.width = video.width;
+    if (video.height !== undefined) summary.height = video.height;
+    if (video.codec) summary.codec = video.codec;
+  }
+  if (timeline) {
+    summary.frameCount = timeline.frameCount;
+    summary.nominalFps = timeline.nominalFps;
+    summary.vfr = timeline.vfr;
+  }
+  return summary;
+}
+
+async function describe(projectDir: string, ref: MediaRef): Promise<MediaItem> {
+  const absPath = absoluteMediaPath(projectDir, ref);
+  if (!(await exists(absPath))) return { ref, absPath, status: 'missing' };
+  const analysis = await loadAnalysis(projectDir, ref);
+  if (!analysis) return { ref, absPath, status: 'unanalyzed' };
+  return { ref, absPath, status: 'ok', summary: summarize(analysis.probe, analysis.timeline) };
+}
+
+export async function listMedia(project: OpenProject): Promise<MediaItem[]> {
+  return Promise.all(project.manifest.media.map((ref) => describe(project.dir, ref)));
+}
+
+export async function loadTimeline(project: OpenProject, id: string): Promise<TimelineFile> {
+  const ref = project.manifest.media.find((m) => m.id === id);
+  if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `Unknown media "${id}"`, `Known media: ${project.manifest.media.map((m) => m.id).join(', ') || '(none)'}`);
+  const analysis = await loadAnalysis(project.dir, ref);
+  if (!analysis?.timeline) {
+    throw new AulveError('E_NO_TIMELINE', `No frame timeline for ${id}`, 'Re-import the media, or wait for its analysis to finish.');
+  }
+  return analysis.timeline;
+}
+
+/**
+ * Import files: analyze each with the engine, skip files already in the project
+ * (same fingerprint), then write aulve.json once. Mutates and returns `project`.
+ */
+export async function importMedia(
+  project: OpenProject,
+  files: readonly string[],
+  mode: ImportMode,
+  engine: EngineRequest,
+): Promise<ImportReport> {
+  const report: ImportReport = { added: [], duplicates: [], failed: [] };
+  const refs = [...project.manifest.media];
+
+  for (const original of files) {
+    let target = resolve(original);
+    let copied = false;
+    try {
+      if (!(await exists(target))) throw new AulveError('E_MEDIA_NOT_FOUND', `File not found: ${target}`);
+      if (mode === 'copy' && storedPath(project.dir, target) === target) {
+        target = await copyIntoProject(project.dir, target);
+        copied = true;
+      }
+      const id = nextMediaId(refs);
+      const result = await engine<AnalyzeResult>('media.analyze_basic', { path: target, outDir: analysisDir(project.dir, id) }, 10 * 60_000);
+      const existing = refs.find((r) => r.fingerprint === result.fingerprint);
+      if (existing) {
+        report.duplicates.push({ file: original, existingId: existing.id });
+        if (copied) await rm(target, { force: true });
+        await rm(analysisDir(project.dir, id), { recursive: true, force: true });
+        continue;
+      }
+      const ref: MediaRef = { id, path: storedPath(project.dir, target), fingerprint: result.fingerprint, label: basename(original) };
+      refs.push(ref);
+      report.added.push(await describe(project.dir, ref));
+    } catch (e) {
+      if (copied) await rm(target, { force: true });
+      report.failed.push({
+        file: original,
+        error: isAulveError(e) ? e.toJSON() : { code: 'E_IMPORT_FAILED', message: e instanceof Error ? e.message : String(e) },
+      });
+    }
+  }
+
+  if (report.added.length > 0) {
+    project.manifest = { ...project.manifest, media: refs };
+    await writeManifest(project.dir, project.manifest);
+  }
+  return report;
+}
+
+export interface PeaksData {
+  header: PeaksFile;
+  /** int8 [min, max] pairs. */
+  data: Uint8Array;
+}
+
+/** Waveform peaks of a media's audio, computed by the engine on first use. `null` when it has no audio. */
+export async function loadPeaks(project: OpenProject, id: string, engine: EngineRequest): Promise<PeaksData | null> {
+  const ref = project.manifest.media.find((m) => m.id === id);
+  if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `Unknown media "${id}"`);
+  const analysis = await loadAnalysis(project.dir, ref);
+  if (!analysis) throw new AulveError('E_NO_TIMELINE', `${id} has not been analyzed`, 'Re-import the media.');
+  if (analysis.probe.audio === null) return null;
+  const folder = join(analysisDir(project.dir, id), analysis.probe.fingerprint);
+  const read = async (): Promise<PeaksData | null> => {
+    try {
+      const header = PeaksFileSchema.parse(await readJson(join(folder, 'peaks.json')));
+      const data = new Uint8Array(await readFile(join(folder, header.file)));
+      return data.length === header.count * 2 ? { header, data } : null;
+    } catch {
+      return null;
+    }
+  };
+  const cached = await read();
+  if (cached) return cached;
+  await engine('media.analyze_peaks', { path: absoluteMediaPath(project.dir, ref), outDir: analysisDir(project.dir, id) }, 10 * 60_000);
+  const fresh = await read();
+  if (!fresh) throw new AulveError('E_PEAKS_FAILED', `Could not read the waveform of ${id}`);
+  return fresh;
+}

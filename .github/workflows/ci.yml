@@ -81,12 +81,25 @@ jobs:
             Linux)   xvfb-run -a ./linux-unpacked/aulve --smoke --no-sandbox ;;
           esac
 
-      - name: Upload smoke output
+      - name: End-to-end tests (built app, synthetic clips)
+        env:
+          AULVE_E2E_OUT: ${{ github.workspace }}/e2e-output
+          AULVE_E2E_USER_DATA: ${{ runner.temp }}/aulve-userdata
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a npm run e2e -w @aulve/desktop
+          else
+            npm run e2e -w @aulve/desktop
+          fi
+
+      - name: Upload smoke and e2e output
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: smoke-${{ matrix.os }}
-          path: smoke-output/
+          path: |
+            smoke-output/
+            e2e-output/
           if-no-files-found: warn
 
       - name: Build installers

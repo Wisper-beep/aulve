@@ -89,3 +89,15 @@ def test_cli_health_and_resolve() -> None:
     )
     assert bad.returncode == 2
     assert json.loads(bad.stdout)["error"]["code"] == "E_SYNTAX"
+
+
+def test_every_media_method_is_registered() -> None:
+    server = RpcServer(io.BytesIO(b""), io.BytesIO())
+    for name in [
+        "engine.health",
+        "engine.shutdown",
+        "frame_address.resolve",
+        "media.analyze_basic",
+        "media.analyze_peaks",
+    ]:
+        assert name in server._methods, name

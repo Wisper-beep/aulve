@@ -41,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("address")
     resolve.add_argument("--fps", type=_parse_fps, required=True, help="e.g. 30 or 30000/1001")
     resolve.add_argument("--frames", type=int, required=True, help="frame count")
+    analyze = sub.add_parser("analyze", help="probe a media file and build its frame timeline")
+    analyze.add_argument("path")
+    analyze.add_argument("--out", required=True, help="analysis folder (results go to <out>/<fingerprint>/)")
+    synth_cmd = sub.add_parser("synth", help="write the standard synthetic test clips (VP9/Opus WebM)")
+    synth_cmd.add_argument("folder")
 
     args = parser.parse_args(argv)
 
@@ -59,5 +64,19 @@ def main(argv: list[str] | None = None) -> int:
         except AulveError as e:
             _print_json({"error": e.to_json()})
             return 2
+    if args.command == "analyze":
+        from .media import analyze_basic
+
+        try:
+            _print_json(analyze_basic(args.path, args.out))
+            return 0
+        except AulveError as e:
+            _print_json({"error": e.to_json()})
+            return 2
+    if args.command == "synth":
+        from .synth import make_standard_clips
+
+        _print_json(make_standard_clips(args.folder))
+        return 0
     parser.error(f"unknown command {args.command}")
     return 2

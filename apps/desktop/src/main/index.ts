@@ -1,15 +1,19 @@
+import { statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BrowserWindow, app, shell } from 'electron';
 import { EngineManager } from './engine/manager.js';
 import { type AppContext, createAndRemember, openAndRemember, registerIpc } from './ipc.js';
+import { handleMediaProtocol, registerMediaScheme } from './media-protocol.js';
+import { absoluteMediaPath } from './project/media-store.js';
 import { engineDir, engineEnvDir, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
 import { SettingsStore } from './settings.js';
 
 const smokeMode = process.argv.includes('--smoke');
 
 app.setName('Aulve');
+registerMediaScheme();
 if (process.env.AULVE_USER_DATA) app.setPath('userData', resolve(process.env.AULVE_USER_DATA));
 
 if (!smokeMode && !app.requestSingleInstanceLock()) {
@@ -73,6 +77,11 @@ async function main(): Promise<void> {
 
   const ctx: AppContext = { settings, engine, window: () => mainWindow, currentProject: null };
   registerIpc(ctx);
+  handleMediaProtocol((id) => {
+    const project = ctx.currentProject;
+    const ref = project?.manifest.media.find((m) => m.id === id);
+    return project && ref ? absoluteMediaPath(project.dir, ref) : undefined;
+  });
 
   if (smokeMode) {
     await runSmoke(ctx);
@@ -85,6 +94,13 @@ async function main(): Promise<void> {
       mainWindow.focus();
     }
   });
+
+  // `aulve <project-folder>` opens that project at start.
+  const projectArg = projectFolderArg(process.argv.slice(1));
+  if (projectArg) {
+    const opened = await openAndRemember(ctx, projectArg);
+    if (!opened.ok) console.error(`aulve: cannot open ${projectArg}: ${opened.error.code} ${opened.error.message}`);
+  }
 
   mainWindow = createWindow(settings.get().theme);
   mainWindow.on('closed', () => (mainWindow = undefined));
@@ -108,6 +124,25 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+}
+
+/**
+ * The project folder given on the command line: the last argument that is an
+ * existing directory other than the app itself. Electron and test runners add
+ * flags and the entry script in varying positions, so position is not used.
+ */
+function projectFolderArg(args: string[]): string | undefined {
+  const appPath = resolve(app.getAppPath());
+  return args
+    .filter((a) => !a.startsWith('-'))
+    .filter((a) => {
+      try {
+        return statSync(a).isDirectory() && resolve(a) !== appPath;
+      } catch {
+        return false;
+      }
+    })
+    .at(-1);
 }
 
 /**

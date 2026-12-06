@@ -1,3 +1,4 @@
 export * from './errors.js';
 export * from './frame-address/index.js';
 export * from './schemas/project.js';
+export * from './schemas/media.js';

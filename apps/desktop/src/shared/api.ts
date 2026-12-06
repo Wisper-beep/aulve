@@ -2,7 +2,7 @@
  * Types shared by the main process, the preload bridge and the renderer.
  * Only plain JSON-serializable data crosses the IPC boundary.
  */
-import type { AulveErrorInfo, ProjectManifest } from '@aulve/core';
+import type { AulveErrorInfo, MediaRef, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: AulveErrorInfo };
 
@@ -37,6 +37,55 @@ export interface AppInfo {
 export interface OpenProject {
   dir: string;
   manifest: ProjectManifest;
+}
+
+export type ImportMode = 'link' | 'copy';
+
+/** What the app knows about one media file of the project. */
+export interface MediaItem {
+  ref: MediaRef;
+  /** Absolute path on this machine. */
+  absPath: string;
+  /** `missing`: the file is not at its path; `unanalyzed`: no probe/timeline cache yet. */
+  status: 'ok' | 'missing' | 'unanalyzed';
+  summary?: MediaSummary;
+}
+
+export interface MediaSummary {
+  fingerprint: string;
+  format: string;
+  /** Seconds as [num, den]. */
+  duration: [number, number] | null;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  width?: number;
+  height?: number;
+  codec?: string;
+  frameCount?: number;
+  nominalFps?: [number, number] | null;
+  vfr?: boolean;
+}
+
+export interface ImportReport {
+  added: MediaItem[];
+  /** Files that were already in the project (same fingerprint). */
+  duplicates: { file: string; existingId: string }[];
+  failed: { file: string; error: AulveErrorInfo }[];
+}
+
+export type MediaTimeline = TimelineFile;
+
+export interface MediaPeaks {
+  header: PeaksFile;
+  /** int8 [min, max] pairs, PEAKS_PER_SECOND-ish per second (see header.samplesPerPeak). */
+  data: Uint8Array;
+}
+
+/** A frame range on one media, both ends included. */
+export interface Selection {
+  mediaId: string;
+  start: number;
+  end: number;
 }
 
 export interface EngineHealth {
@@ -89,6 +138,20 @@ export interface AulveApi {
     current(): Promise<OpenProject | null>;
     reveal(dir: string): Promise<void>;
     forgetRecent(dir: string): Promise<Settings>;
+    /** Fires when the open project changes (opened, media imported, files edited). */
+    onChanged(listener: (project: OpenProject | null) => void): () => void;
+  };
+  media: {
+    /** Ask for media files and import them into the current project. `null` if the user cancelled. */
+    importInteractive(mode: ImportMode): Promise<Result<ImportReport> | null>;
+    /** Import the given files (drag and drop). */
+    importFiles(paths: string[], mode: ImportMode): Promise<Result<ImportReport>>;
+    /** Absolute path of a dropped File (Electron webUtils). */
+    pathForFile(file: File): string;
+    list(): Promise<Result<MediaItem[]>>;
+    timeline(id: string): Promise<Result<MediaTimeline>>;
+    /** Waveform peaks; `null` value when the media has no audio. */
+    peaks(id: string): Promise<Result<MediaPeaks | null>>;
   };
   engine: {
     state(): Promise<EngineState>;
@@ -109,6 +172,12 @@ export const IPC = {
   projectCurrent: 'project:current',
   projectReveal: 'project:reveal',
   projectForgetRecent: 'project:forget-recent',
+  mediaImportInteractive: 'media:import-interactive',
+  mediaList: 'media:list',
+  mediaTimeline: 'media:timeline',
+  mediaImportFiles: 'media:import-files',
+  mediaPeaks: 'media:peaks',
+  projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',
   engineLogs: 'engine:logs',
   engineRestart: 'engine:restart',

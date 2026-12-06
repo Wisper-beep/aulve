@@ -1,0 +1,359 @@
+/**
+ * Timeline: ruler labelled with canonical frame addresses, audio waveform,
+ * playhead and a frame-snapped range selection.
+ *
+ * The horizontal axis is real time; every frame sits at its own timestamp, so
+ * variable frame rate media are drawn correctly. Drawn on a canvas rather than
+ * with wavesurfer.js because selection snapping and the address ruler are
+ * frame-based, while wavesurfer's model is time-based.
+ */
+import { Button, Caption1, Tooltip, makeStyles, tokens } from '@fluentui/react-components';
+import { ArrowMaximize20Regular, Dismiss16Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
+import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MediaPeaks, MediaTimeline, Selection } from '../../../shared/api';
+import { useI18n } from '../i18n';
+import { useShellStyles } from '../styles';
+
+const RULER = 24;
+const MIN_LABEL_GAP = 96;
+
+const useStyles = makeStyles({
+  body: { position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'text', touchAction: 'none' },
+  canvas: { position: 'absolute', inset: 0, width: '100%', height: '100%' },
+  sel: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap' },
+  spacer: { flexGrow: 1 },
+});
+
+export interface TimelineProps {
+  mediaId: string;
+  timelineFile: MediaTimeline;
+  peaks: MediaPeaks | null;
+  frame: number;
+  playing: boolean;
+  selection: Selection | null;
+  onFrame: (frame: number) => void;
+  onSelection: (selection: Selection | null) => void;
+}
+
+interface View {
+  /** Pixels per second. */
+  scale: number;
+  /** Time at the left edge, in seconds. */
+  scroll: number;
+}
+
+function endSeconds(tl: FrameTimeline): number {
+  return Number(tl.end.n) / Number(tl.end.d);
+}
+
+/** End of frame i's display interval. */
+function frameEndSeconds(tl: FrameTimeline, i: number): number {
+  return i + 1 < tl.count ? frameSeconds(tl, i + 1) : endSeconds(tl);
+}
+
+function cssVar(el: Element, name: string, fallback: string): string {
+  return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
+}
+
+export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, selection, onFrame, onSelection }: TimelineProps) {
+  const styles = useStyles();
+  const shell = useShellStyles();
+  const { t } = useI18n();
+  const tl = useMemo(() => createTimeline(timelineFile.timeline), [timelineFile]);
+  const duration = endSeconds(tl);
+  const avgFrame = duration / tl.count;
+  const originSeconds = (timelineFile.origin.pts * timelineFile.origin.timebase[0]) / timelineFile.origin.timebase[1];
+
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
+  const [view, setView] = useState<View>({ scale: 100, scroll: 0 });
+  const drag = useRef<{ anchor: number; x: number; moved: boolean; shift: boolean } | null>(null);
+
+  const minScale = width > 0 ? width / duration : 1;
+  const maxScale = Math.max(minScale, 160 / avgFrame); // 160 px per frame at most
+  const clampView = useCallback(
+    (v: View): View => {
+      const scale = Math.min(Math.max(v.scale, minScale), maxScale);
+      const visible = width / scale;
+      return { scale, scroll: Math.min(Math.max(v.scroll, 0), Math.max(0, duration - visible)) };
+    },
+    [minScale, maxScale, width, duration],
+  );
+
+  // Track size.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      setWidth(el.clientWidth);
+      setHeight(el.clientHeight);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Fit the whole media when it changes or the panel is first sized.
+  const fitted = useRef<string>('');
+  useEffect(() => {
+    const key = `${mediaId}:${timelineFile.fingerprint}`;
+    if (width > 0 && fitted.current !== key) {
+      fitted.current = key;
+      setView({ scale: width / duration, scroll: 0 });
+    }
+  }, [mediaId, timelineFile.fingerprint, width, duration]);
+
+  // Keep the playhead in view.
+  useEffect(() => {
+    if (width <= 0 || drag.current) return;
+    const tf = frameSeconds(tl, frame);
+    const visible = width / view.scale;
+    if (tf < view.scroll || tf > view.scroll + visible * 0.98) {
+      setView((v) => clampView({ ...v, scroll: playing ? tf : tf - visible * 0.3 }));
+    }
+  }, [frame, playing, tl, width, view.scale, view.scroll, clampView]);
+
+  const timeAtX = useCallback((x: number) => view.scroll + x / view.scale, [view]);
+  const frameAtX = useCallback((x: number) => frameShownAt(tl, timeAtX(x)), [tl, timeAtX]);
+
+  // Draw.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || width <= 0 || height <= 0) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const colors = {
+      bg: cssVar(canvas, '--colorNeutralBackground1', '#292929'),
+      ruler: cssVar(canvas, '--colorNeutralBackground2', '#1f1f1f'),
+      stroke: cssVar(canvas, '--colorNeutralStroke2', '#3d3d3d'),
+      text: cssVar(canvas, '--colorNeutralForeground3', '#adadad'),
+      wave: cssVar(canvas, '--colorBrandForeground2', '#479ef5'),
+      sel: cssVar(canvas, '--colorBrandBackground', '#115ea3'),
+      head: cssVar(canvas, '--colorPaletteRedBorderActive', '#d13438'),
+      font: cssVar(canvas, '--fontFamilyMonospace', 'monospace'),
+    };
+    const x = (s: number) => (s - view.scroll) * view.scale;
+
+    ctx.fillStyle = colors.bg;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = colors.ruler;
+    ctx.fillRect(0, 0, width, RULER);
+    ctx.fillStyle = colors.stroke;
+    ctx.fillRect(0, RULER - 1, width, 1);
+
+    // Past the end of the media.
+    const endX = x(duration);
+    if (endX < width) {
+      ctx.fillStyle = colors.ruler;
+      ctx.fillRect(Math.max(endX, 0), RULER, width - Math.max(endX, 0), height - RULER);
+    }
+
+    // Selection.
+    if (selection && selection.mediaId === mediaId) {
+      const x0 = x(frameSeconds(tl, selection.start));
+      const x1 = x(frameEndSeconds(tl, selection.end));
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = colors.sel;
+      ctx.fillRect(x0, 0, Math.max(1, x1 - x0), height);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colors.wave;
+      ctx.fillRect(x0, 0, 1, height);
+      ctx.fillRect(x1 - 1, 0, 1, height);
+    }
+
+    // Waveform.
+    const waveTop = RULER + 4;
+    const waveH = height - waveTop - 4;
+    const mid = waveTop + waveH / 2;
+    ctx.fillStyle = colors.stroke;
+    ctx.fillRect(0, Math.round(mid), Math.min(width, Math.max(endX, 0)), 1);
+    if (peaks && peaks.header.count > 0) {
+      const values = new Int8Array(peaks.data.buffer, peaks.data.byteOffset, peaks.data.byteLength);
+      const pps = peaks.header.sampleRate / peaks.header.samplesPerPeak;
+      const offset = peaks.header.start[0] / peaks.header.start[1] - originSeconds; // audio start on the video clock
+      ctx.fillStyle = colors.wave;
+      for (let px = 0; px < Math.min(width, endX); px++) {
+        const t0 = timeAtX(px) - offset;
+        const t1 = t0 + 1 / view.scale;
+        let i0 = Math.floor(t0 * pps);
+        let i1 = Math.max(i0 + 1, Math.ceil(t1 * pps));
+        i0 = Math.max(i0, 0);
+        i1 = Math.min(i1, peaks.header.count);
+        if (i0 >= i1) continue;
+        let lo = 127;
+        let hi = -127;
+        for (let i = i0; i < i1; i++) {
+          const a = values[i * 2] as number;
+          const b = values[i * 2 + 1] as number;
+          if (a < lo) lo = a;
+          if (b > hi) hi = b;
+        }
+        const yTop = mid - (hi / 127) * (waveH / 2);
+        const yBot = mid - (lo / 127) * (waveH / 2);
+        ctx.fillRect(px, yTop, 1, Math.max(1, yBot - yTop));
+      }
+    }
+
+    // Ruler: frame ticks when zoomed in, then labels at a readable spacing.
+    const pxPerFrame = avgFrame * view.scale;
+    const firstVisible = frameAtX(0);
+    const lastVisible = frameAtX(width);
+    ctx.font = `11px ${colors.font}`;
+    ctx.textBaseline = 'middle';
+    if (pxPerFrame >= 5 && lastVisible - firstVisible < 4000) {
+      ctx.fillStyle = colors.stroke;
+      for (let i = firstVisible; i <= lastVisible; i++) ctx.fillRect(Math.round(x(frameSeconds(tl, i))), RULER - 5, 1, 4);
+    }
+    const label = (i: number) => {
+      const lx = Math.round(x(frameSeconds(tl, i)));
+      ctx.fillStyle = colors.text;
+      ctx.fillRect(lx, RULER - 10, 1, 9);
+      ctx.fillText(formatFrame(tl, i), lx + 4, RULER / 2 - 1);
+    };
+    const secondSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+    const frameSteps = [1, 2, 5, 10, 15];
+    const frameStep = frameSteps.find((k) => k * pxPerFrame >= MIN_LABEL_GAP);
+    if (frameStep !== undefined && frameStep * avgFrame < 1) {
+      // Label frames whose offset within their second is a multiple of the step.
+      for (let i = firstVisible; i <= lastVisible; i++) {
+        const addr = formatFrame(tl, i);
+        const f = Number(/(\d+)f$/.exec(addr)?.[1] ?? 0);
+        if (f % frameStep === 0) label(i);
+      }
+    } else {
+      const step = secondSteps.find((s) => s * view.scale >= MIN_LABEL_GAP) ?? 3600;
+      const startSecond = Math.floor(view.scroll / step) * step;
+      for (let s = startSecond; s <= view.scroll + width / view.scale && s < duration; s += step) {
+        const i = frameShownAt(tl, s - 1e-9) + (s === 0 ? 0 : 1);
+        if (i < tl.count && Math.abs(frameSeconds(tl, i) - s) < avgFrame * 2) label(Math.min(i, tl.count - 1));
+      }
+    }
+
+    // Playhead: a band over the whole frame when zoomed in, plus a line at its start.
+    const hx0 = x(frameSeconds(tl, frame));
+    const hx1 = x(frameEndSeconds(tl, frame));
+    if (hx1 - hx0 >= 3) {
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = colors.head;
+      ctx.fillRect(hx0, 0, hx1 - hx0, height);
+      ctx.globalAlpha = 1;
+    }
+    ctx.fillStyle = colors.head;
+    ctx.fillRect(Math.round(hx0), 0, 2, height);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX]);
+
+  const onPointerDown = (e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    drag.current = { anchor: frameAtX(px), x: px, moved: false, shift: e.shiftKey };
+  };
+  const onPointerMove = (e: ReactPointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    if (!d.moved && Math.abs(px - d.x) < 4) return;
+    d.moved = true;
+    const f = frameAtX(px);
+    onSelection({ mediaId, start: Math.min(d.anchor, f), end: Math.max(d.anchor, f) });
+  };
+  const onPointerUp = (e: ReactPointerEvent) => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d || d.moved) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const f = frameAtX(e.clientX - rect.left);
+    if (d.shift && selection && selection.mediaId === mediaId) {
+      onSelection({ mediaId, start: Math.min(selection.start, f), end: Math.max(selection.end, f) });
+    } else {
+      onFrame(f);
+    }
+  };
+
+  // Wheel: scroll; Ctrl+wheel: zoom around the pointer. Needs a non-passive listener.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      setView((v) => {
+        if (e.ctrlKey || e.metaKey) {
+          const factor = Math.exp(-e.deltaY * 0.0015);
+          const anchor = v.scroll + px / v.scale;
+          const scale = v.scale * factor;
+          return clampView({ scale, scroll: anchor - px / scale });
+        }
+        const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / v.scale;
+        return clampView({ ...v, scroll: v.scroll + delta });
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [clampView]);
+
+  const zoom = (factor: number) =>
+    setView((v) => {
+      const center = frameSeconds(tl, frame);
+      const scale = v.scale * factor;
+      return clampView({ scale, scroll: center - width / scale / 2 });
+    });
+
+  const sel = selection && selection.mediaId === mediaId ? selection : null;
+  const selFrames = sel ? sel.end - sel.start + 1 : 0;
+  const selSeconds = sel ? frameEndSeconds(tl, sel.end) - frameSeconds(tl, sel.start) : 0;
+
+  return (
+    <section className={shell.pane}>
+      <div className={shell.paneHeader}>
+        <Caption1>{t('timeline.title')}</Caption1>
+        <Tooltip content={t('timeline.fit')} relationship="label">
+          <Button size="small" appearance="subtle" icon={<ArrowMaximize20Regular />} onClick={() => setView({ scale: minScale, scroll: 0 })} />
+        </Tooltip>
+        <Tooltip content={t('timeline.zoomOut')} relationship="label">
+          <Button size="small" appearance="subtle" icon={<ZoomOut20Regular />} onClick={() => zoom(1 / 2)} />
+        </Tooltip>
+        <Tooltip content={t('timeline.zoomIn')} relationship="label">
+          <Button size="small" appearance="subtle" icon={<ZoomIn20Regular />} onClick={() => zoom(2)} />
+        </Tooltip>
+        <span className={styles.spacer} />
+        {sel ? (
+          <>
+            <span className={styles.sel} data-testid="selection-label">
+              {mediaId}@{formatFrame(tl, sel.start)}..{formatFrame(tl, sel.end)}
+            </span>
+            <Caption1>{t('timeline.selectionInfo', { frames: String(selFrames), seconds: selSeconds.toFixed(3) })}</Caption1>
+            <Tooltip content={t('timeline.clearSelection')} relationship="label">
+              <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} onClick={() => onSelection(null)} />
+            </Tooltip>
+          </>
+        ) : (
+          <Caption1>{t('timeline.hint')}</Caption1>
+        )}
+      </div>
+      <div
+        ref={bodyRef}
+        className={styles.body}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        data-testid="timeline"
+        data-scale={view.scale}
+        data-scroll={view.scroll}
+        data-selection={sel ? `${sel.start}-${sel.end}` : ''}
+      >
+        <canvas ref={canvasRef} className={styles.canvas} />
+      </div>
+    </section>
+  );
+}

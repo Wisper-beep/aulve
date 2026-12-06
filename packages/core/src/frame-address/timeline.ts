@@ -157,6 +157,38 @@ export function isTimeline(value: Timeline | TimelineSpec): value is Timeline {
   return typeof (value as Timeline).timeOf === 'function';
 }
 
+/** Seconds of frame i as a float, for display and media APIs (not for comparisons). */
+export function frameSeconds(timeline: Timeline, i: number): number {
+  const t = timeline.timeOf(i);
+  return Number(t.n) / Number(t.d);
+}
+
+/**
+ * Middle of frame i's display interval, in float seconds. Media APIs that return
+ * "the frame shown at time t" are queried here, so timestamps rounded by the
+ * container (WebM stores milliseconds) still land on the right frame.
+ */
+export function frameMidSeconds(timeline: Timeline, i: number): number {
+  const start = timeline.timeOf(i);
+  const next = i + 1 < timeline.count ? timeline.timeOf(i + 1) : timeline.end;
+  return (Number(start.n) / Number(start.d) + Number(next.n) / Number(next.d)) / 2;
+}
+
+/** Frame nearest to a float time in seconds (microsecond precision), clamped to the timeline. */
+export function frameAtSeconds(timeline: Timeline, seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return timeline.nearest(rat(BigInt(Math.round(seconds * 1e6)), 1_000_000n));
+}
+
+/** Frame on screen at a float time: the last frame whose time is <= t (clamped). */
+export function frameShownAt(timeline: Timeline, seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  const t = rat(BigInt(Math.round(seconds * 1e6)), 1_000_000n);
+  const j = timeline.firstAtOrAfter(t);
+  if (j < timeline.count && cmp(timeline.timeOf(j), t) === 0) return j;
+  return Math.min(Math.max(j - 1, 0), timeline.count - 1);
+}
+
 /** Whole seconds of frame i, i.e. floor(time). */
 export function wholeSecondOf(timeline: Timeline, i: number): bigint {
   const t = timeline.timeOf(i);

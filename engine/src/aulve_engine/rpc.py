@@ -18,6 +18,7 @@ from . import PROTOCOL_VERSION, __version__
 from .errors import AulveError
 from .frameaddr import MediaContext, create_timeline, resolve_address
 from .health import health
+from .media import analyze_basic, analyze_peaks
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -42,6 +43,12 @@ class RpcServer:
             "engine.health": lambda _params: health(),
             "engine.shutdown": self._shutdown,
             "frame_address.resolve": _frame_address_resolve,
+            "media.analyze_basic": lambda params: analyze_basic(
+                _str_param(params, "path"), _str_param(params, "outDir")
+            ),
+            "media.analyze_peaks": lambda params: analyze_peaks(
+                _str_param(params, "path"), _str_param(params, "outDir")
+            ),
         }
 
     def register(self, name: str, handler: Handler) -> None:
@@ -123,6 +130,13 @@ class RpcServer:
         except KeyboardInterrupt:
             return 130
         return 0
+
+
+def _str_param(params: Mapping[str, Any], name: str) -> str:
+    value = params[name]
+    if not isinstance(value, str) or not value:
+        raise TypeError(f"{name} must be a non-empty string")
+    return value
 
 
 def _media_context(spec: Mapping[str, Any]) -> MediaContext:
