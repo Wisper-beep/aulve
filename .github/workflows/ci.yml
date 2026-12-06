@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      installers:
+        description: Also build installers (NSIS / dmg / AppImage)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.9.28"
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: TypeScript tests (core, desktop incl. engine bootstrap)
+        run: npm test
+
+      - name: Python lint
+        run: |
+          uv run --project engine ruff check engine
+          uv run --project engine ruff format --check engine
+
+      - name: Python tests
+        run: uv run --project engine pytest
+
+      - name: Fetch bundled uv
+        run: npm run fetch-uv -w @aulve/desktop
+
+      - name: Package (unpacked)
+        run: npm run package:dir -w @aulve/desktop
+
+      - name: Smoke test packaged app
+        env:
+          AULVE_SMOKE_OUT: ${{ github.workspace }}/smoke-output
+          AULVE_USER_DATA: ${{ runner.temp }}/aulve-userdata
+          AULVE_SMOKE_TIMEOUT_MS: "900000"
+        run: |
+          cd apps/desktop/release
+          case "$RUNNER_OS" in
+            Windows) ./win-unpacked/Aulve.exe --smoke ;;
+            macOS)   "$(ls -d mac*/Aulve.app | head -1)/Contents/MacOS/Aulve" --smoke ;;
+            # The CI runner cannot set up Chromium's SUID sandbox for an unpacked build.
+            Linux)   xvfb-run -a ./linux-unpacked/aulve --smoke --no-sandbox ;;
+          esac
+
+      - name: Upload smoke output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.os }}
+          path: smoke-output/
+          if-no-files-found: warn
+
+      - name: Build installers
+        if: github.event_name == 'workflow_dispatch' && inputs.installers
+        working-directory: apps/desktop
+        run: npx electron-builder --config electron-builder.yml
+
+      - name: Upload installers
+        if: github.event_name == 'workflow_dispatch' && inputs.installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.AppImage
+          if-no-files-found: error

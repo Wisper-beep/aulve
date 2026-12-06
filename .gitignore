@@ -1,0 +1,20 @@
+# Dependencies and build output
+node_modules/
+out/
+release/
+*.tsbuildinfo
+
+# Downloaded at build time (npm run fetch-uv)
+apps/desktop/resources/bin/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Local runs
+smoke-output/
+.DS_Store
+Thumbs.db

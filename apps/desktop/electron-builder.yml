@@ -1,0 +1,45 @@
+# Packaging for Windows (NSIS), macOS (dmg, unsigned for now: docs/01-DESIGN.md section 13) and Linux (AppImage).
+appId: dev.aulve.desktop # placeholder; confirm before the first public release
+productName: Aulve
+copyright: Copyright 2026 Aulve contributors
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - "!out/**/*.map"
+  - package.json
+asar: true
+npmRebuild: false
+publish: null
+extraResources:
+  # The Python engine sources; uv builds the environment on first start.
+  - from: ../../engine
+    to: engine
+    filter:
+      - pyproject.toml
+      - uv.lock
+      - README.md
+      - src/**
+      - "!**/__pycache__/**"
+  # Listed on its own: the filter above skips dotfiles.
+  - from: ../../engine/.python-version
+    to: engine/.python-version
+  # uv binary and its license, downloaded by `npm run fetch-uv`.
+  - from: resources/bin
+    to: bin
+  - from: ../../LICENSE
+    to: LICENSE
+win:
+  target: [nsis]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  target: [dmg]
+  category: public.app-category.video
+linux:
+  target: [AppImage]
+  category: AudioVideo
+  executableName: aulve

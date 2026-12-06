@@ -1,0 +1,31 @@
+{
+  "name": "aulve",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Desktop workbench that turns visual human input into structured briefs for AI agents, and shows the agent's interpretation back before it acts.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @aulve/desktop",
+    "build": "npm run build -w @aulve/desktop",
+    "package": "npm run package -w @aulve/desktop",
+    "package:dir": "npm run package:dir -w @aulve/desktop",
+    "smoke": "npm run smoke -w @aulve/desktop",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:engine": "uv run --project engine pytest",
+    "lint:engine": "uv run --project engine ruff check"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

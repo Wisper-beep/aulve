@@ -1,0 +1,167 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { BrowserWindow, app, shell } from 'electron';
+import { EngineManager } from './engine/manager.js';
+import { type AppContext, createAndRemember, openAndRemember, registerIpc } from './ipc.js';
+import { engineDir, engineEnvDir, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
+import { SettingsStore } from './settings.js';
+
+const smokeMode = process.argv.includes('--smoke');
+
+app.setName('Aulve');
+if (process.env.AULVE_USER_DATA) app.setPath('userData', resolve(process.env.AULVE_USER_DATA));
+
+if (!smokeMode && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  void main();
+}
+
+let mainWindow: BrowserWindow | undefined;
+
+function createWindow(theme: 'dark' | 'light'): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 640,
+    show: false,
+    title: 'Aulve',
+    backgroundColor: theme === 'dark' ? '#1f1f1f' : '#fafafa',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      spellcheck: false,
+    },
+  });
+
+  win.once('ready-to-show', () => win.show());
+
+  // The renderer never opens windows or navigates away; links go to the system browser.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!devUrl || !url.startsWith(devUrl)) event.preventDefault();
+  });
+
+  if (!app.isPackaged && devUrl) void win.loadURL(devUrl);
+  else void win.loadFile(join(__dirname, '../renderer/index.html'));
+  return win;
+}
+
+async function main(): Promise<void> {
+  await app.whenReady();
+
+  const settings = await SettingsStore.load(settingsFile(), app.getLocale());
+  const engineSettings = settings.get().engine;
+  const engine = new EngineManager({
+    engineDir: engineDir(),
+    envDir: engineEnvDir(),
+    pythonInstallDir: pythonInstallDir(),
+    uvCandidates: uvCandidates(),
+    pythonPreference: 'only-managed',
+    uvEnv: { UV_PYTHON_INSTALL_MIRROR: engineSettings.pythonInstallMirror, UV_DEFAULT_INDEX: engineSettings.defaultIndex },
+  });
+
+  const ctx: AppContext = { settings, engine, window: () => mainWindow, currentProject: null };
+  registerIpc(ctx);
+
+  if (smokeMode) {
+    await runSmoke(ctx);
+    return;
+  }
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  mainWindow = createWindow(settings.get().theme);
+  mainWindow.on('closed', () => (mainWindow = undefined));
+  void engine.start();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createWindow(settings.get().theme);
+      mainWindow.on('closed', () => (mainWindow = undefined));
+    }
+  });
+
+  let stopping = false;
+  app.on('before-quit', (event) => {
+    if (stopping) return;
+    stopping = true;
+    event.preventDefault();
+    void engine.stop().finally(() => app.quit());
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
+
+/**
+ * `--smoke`: create a project in a folder with Chinese characters and spaces,
+ * reopen it, wait for the engine health check, take a screenshot and exit.
+ * Writes smoke.json and smoke.png to AULVE_SMOKE_OUT (default ./smoke-output).
+ */
+async function runSmoke(ctx: AppContext): Promise<void> {
+  const started = Date.now();
+  const outDir = resolve(process.env.AULVE_SMOKE_OUT ?? 'smoke-output');
+  const timeoutMs = Number(process.env.AULVE_SMOKE_TIMEOUT_MS ?? 15 * 60_000);
+  await mkdir(outDir, { recursive: true });
+  const report: Record<string, unknown> = { ok: false, platform: process.platform, arch: process.arch, packaged: app.isPackaged };
+  const finish = async (code: number) => {
+    report.durationMs = Date.now() - started;
+    report.engineLog = ctx.engine.getLogs().slice(-40).map((l) => `[${l.source}] ${l.text}`);
+    await writeFile(join(outDir, 'smoke.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+    process.stdout.write(`smoke: ${code === 0 ? 'PASS' : 'FAIL'} (${report.durationMs} ms) -> ${outDir}\n`);
+    await ctx.engine.stop();
+    app.exit(code);
+  };
+  const timer = setTimeout(() => {
+    report.error = `timed out after ${timeoutMs} ms`;
+    void finish(1);
+  }, timeoutMs);
+
+  try {
+    const projectDir = join(tmpdir(), `aulve-smoke-${Date.now()}`, '项目 测试 smoke');
+    const created = await createAndRemember(ctx, projectDir);
+    if (!created.ok) throw new Error(`create project failed: ${created.error.code} ${created.error.message}`);
+    const reopened = await openAndRemember(ctx, projectDir);
+    if (!reopened.ok) throw new Error(`reopen project failed: ${reopened.error.code} ${reopened.error.message}`);
+    report.project = { dir: reopened.value.dir, name: reopened.value.manifest.name };
+
+    mainWindow = createWindow(ctx.settings.get().theme);
+    const engineState = await ctx.engine.start();
+    report.engine = engineState;
+    if (engineState.phase !== 'ready') throw new Error(`engine not ready: ${engineState.error?.code} ${engineState.error?.message}`);
+
+    const resolved = await ctx.engine.request('frame_address.resolve', {
+      address: '07s30f',
+      timeline: { kind: 'cfr', fps: [30000, 1001], frameCount: 600 },
+    });
+    report.frameAddressRoundTrip = resolved;
+
+    await new Promise((r) => setTimeout(r, 2_000)); // let the renderer paint the ready state
+    const image = await mainWindow.webContents.capturePage();
+    await writeFile(join(outDir, 'smoke.png'), image.toPNG());
+    report.ok = true;
+    clearTimeout(timer);
+    await finish(0);
+  } catch (e) {
+    clearTimeout(timer);
+    report.error = e instanceof Error ? e.message : String(e);
+    await finish(1);
+  }
+}

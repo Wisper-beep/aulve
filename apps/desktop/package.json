@@ -1,0 +1,36 @@
+{
+  "name": "@aulve/desktop",
+  "productName": "Aulve",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Aulve desktop workbench",
+  "author": "Aulve contributors",
+  "license": "Apache-2.0",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "fetch-uv": "node scripts/fetch-uv.mjs",
+    "package": "npm run build && electron-builder --config electron-builder.yml",
+    "package:dir": "npm run build && electron-builder --config electron-builder.yml --dir",
+    "smoke": "electron . --smoke"
+  },
+  "devDependencies": {
+    "@aulve/core": "^0.0.0",
+    "@fluentui/react-components": "^9.75.3",
+    "@fluentui/react-icons": "^2.0.347",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.1",
+    "zod": "^4.6.7"
+  }
+}
