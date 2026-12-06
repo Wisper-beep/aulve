@@ -1,6 +1,7 @@
 import { Body1, Button, Caption1, Subtitle2, Title2, Tooltip, makeStyles, tokens } from '@fluentui/react-components';
 import { Dismiss16Regular, Folder20Regular, FolderAdd20Regular, FolderOpen20Regular } from '@fluentui/react-icons';
 import type { OpenProject, Result, Settings } from '../../../shared/api';
+import logoUrl from '../assets/logo.png';
 import { useI18n } from '../i18n';
 
 const useStyles = makeStyles({
@@ -25,6 +26,7 @@ export function Welcome({
   const api = window.aulve;
   return (
     <div className={styles.welcome}>
+      <img src={logoUrl} alt="" width={64} height={64} />
       <Title2>{t('welcome.title')}</Title2>
       <Body1>{t('app.tagline')}</Body1>
       <Body1>{t('welcome.body')}</Body1>

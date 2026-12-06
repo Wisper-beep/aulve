@@ -55,8 +55,8 @@ jobs:
 
       - name: Python lint
         run: |
-          uv run --project engine ruff check engine
-          uv run --project engine ruff format --check engine
+          uv run --project engine ruff check engine assets
+          uv run --project engine ruff format --check engine assets
 
       - name: Python tests
         run: uv run --project engine pytest

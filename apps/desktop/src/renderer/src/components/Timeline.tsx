@@ -1,6 +1,6 @@
 /**
- * Timeline: ruler labelled with canonical frame addresses, audio waveform,
- * playhead and a frame-snapped range selection.
+ * Timeline: ruler labelled with canonical frame addresses, an annotation lane,
+ * audio waveform, playhead and a frame-snapped range selection.
  *
  * The horizontal axis is real time; every frame sits at its own timestamp, so
  * variable frame rate media are drawn correctly. Drawn on a canvas rather than
@@ -12,10 +12,13 @@ import { ArrowMaximize20Regular, Dismiss16Regular, ZoomIn20Regular, ZoomOut20Reg
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MediaPeaks, MediaTimeline, Selection } from '../../../shared/api';
+import { type ResolvedAnnotation, markColor } from '../annotations';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 
 const RULER = 24;
+/** Annotation lane under the ruler. */
+const LANE = 14;
 const MIN_LABEL_GAP = 96;
 
 const useStyles = makeStyles({
@@ -34,6 +37,9 @@ export interface TimelineProps {
   selection: Selection | null;
   onFrame: (frame: number) => void;
   onSelection: (selection: Selection | null) => void;
+  annotations?: ResolvedAnnotation[];
+  selectedAnnotation?: string | null;
+  onSelectAnnotation?: (item: ResolvedAnnotation) => void;
 }
 
 interface View {
@@ -56,7 +62,7 @@ function cssVar(el: Element, name: string, fallback: string): string {
   return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
 }
 
-export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, selection, onFrame, onSelection }: TimelineProps) {
+export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, selection, onFrame, onSelection, annotations = [], selectedAnnotation = null, onSelectAnnotation }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -168,8 +174,45 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
       ctx.fillRect(x1 - 1, 0, 1, height);
     }
 
+    // Annotation lane: ranges as bars, single frames as diamonds, coloured by mark.
+    ctx.fillStyle = colors.ruler;
+    ctx.globalAlpha = 0.5;
+    ctx.fillRect(0, RULER, width, LANE);
+    ctx.globalAlpha = 1;
+    for (const item of annotations) {
+      if (item.start < 0) continue;
+      const ax0 = x(frameSeconds(tl, item.start));
+      const ax1 = x(frameEndSeconds(tl, item.end));
+      if (ax1 < -8 || ax0 > width + 8) continue;
+      const selected = item.a.id === selectedAnnotation;
+      ctx.fillStyle = markColor(item.a);
+      if (item.end > item.start) {
+        ctx.fillRect(ax0, RULER + 3, Math.max(3, ax1 - ax0), LANE - 6);
+        if (selected) {
+          ctx.strokeStyle = colors.text;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(ax0 - 1, RULER + 2, Math.max(3, ax1 - ax0) + 2, LANE - 4);
+        }
+      } else {
+        const cx = (ax0 + ax1) / 2;
+        const r = selected ? 6 : 5;
+        ctx.beginPath();
+        ctx.moveTo(cx, RULER + LANE / 2 - r);
+        ctx.lineTo(cx + r, RULER + LANE / 2);
+        ctx.lineTo(cx, RULER + LANE / 2 + r);
+        ctx.lineTo(cx - r, RULER + LANE / 2);
+        ctx.closePath();
+        ctx.fill();
+        if (selected) {
+          ctx.strokeStyle = colors.text;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+      }
+    }
+
     // Waveform.
-    const waveTop = RULER + 4;
+    const waveTop = RULER + LANE + 4;
     const waveH = height - waveTop - 4;
     const mid = waveTop + waveH / 2;
     ctx.fillStyle = colors.stroke;
@@ -247,12 +290,38 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
     }
     ctx.fillStyle = colors.head;
     ctx.fillRect(Math.round(hx0), 0, 2, height);
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX]);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation]);
+
+  /** Annotation under a point of the lane: the shortest one that covers it. */
+  const annotationAt = (px: number): ResolvedAnnotation | null => {
+    const xs = (s: number) => (s - view.scroll) * view.scale;
+    let best: ResolvedAnnotation | null = null;
+    let bestWidth = Number.POSITIVE_INFINITY;
+    for (const item of annotations) {
+      if (item.start < 0) continue;
+      const x0 = xs(frameSeconds(tl, item.start));
+      const x1 = xs(frameEndSeconds(tl, item.end));
+      if (px < x0 - 6 || px > Math.max(x1, x0 + 3) + 6) continue;
+      if (x1 - x0 < bestWidth) {
+        best = item;
+        bestWidth = x1 - x0;
+      }
+    }
+    return best;
+  };
 
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    if (py >= RULER && py < RULER + LANE && onSelectAnnotation) {
+      const hit = annotationAt(px);
+      if (hit) {
+        onSelectAnnotation(hit);
+        return;
+      }
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag.current = { anchor: frameAtX(px), x: px, moved: false, shift: e.shiftKey };
   };
@@ -351,6 +420,7 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
         data-scale={view.scale}
         data-scroll={view.scroll}
         data-selection={sel ? `${sel.start}-${sel.end}` : ''}
+        data-annotations={annotations.length}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>

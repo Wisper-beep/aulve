@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/aulve-icon-256.png" width="128" height="128" alt="Aulve logo"></p>
+
 # Aulve
 
 [中文说明](README.zh-CN.md)
@@ -6,7 +8,7 @@ Aulve is a desktop workbench for making videos with AI agents. You point at what
 
 It is useful without AI (timeline, analysis, templates, rendering) and stronger with an AI harness such as Claude Code.
 
-> **Status: early development (M0 skeleton).** The app starts, creates and opens projects, and boots its Python analysis engine. Video import, annotation, analysis, templates and the MCP server are planned for the next milestones. Nothing here is ready for real use yet.
+> **Status: early development (M1 in progress).** The app creates and opens projects, boots its Python analysis engine, imports video, previews it frame by frame and shows a timeline with waveform and frame-snapped selection. Annotation, briefs, the MCP server, analysis and templates are next. Nothing here is ready for real use yet.
 
 ## Design
 

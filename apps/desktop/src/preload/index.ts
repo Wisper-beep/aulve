@@ -45,6 +45,18 @@ const api: AulveApi = {
       return () => ipcRenderer.removeListener(IPC.engineLogEvent, handler);
     },
   },
+  annotations: {
+    list: (mediaId) => ipcRenderer.invoke(IPC.annotationsList, mediaId),
+    add: (input) => ipcRenderer.invoke(IPC.annotationsAdd, input),
+    update: (id, patch) => ipcRenderer.invoke(IPC.annotationsUpdate, id, patch),
+    remove: (id) => ipcRenderer.invoke(IPC.annotationsRemove, id),
+    restore: (annotation) => ipcRenderer.invoke(IPC.annotationsRestore, annotation),
+    onChanged: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, mediaId: string) => listener(mediaId);
+      ipcRenderer.on(IPC.annotationsChangedEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.annotationsChangedEvent, handler);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('aulve', api);

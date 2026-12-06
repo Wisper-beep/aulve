@@ -1,8 +1,9 @@
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, isAulveError } from '@aulve/core';
-import { type AppInfo, IPC, type ImportMode, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
+import { type Annotation, type AppInfo, IPC, type ImportMode, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
 import type { EngineManager } from './engine/manager.js';
+import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
@@ -130,6 +131,23 @@ export function registerIpc(ctx: AppContext): void {
   ipcMain.handle(IPC.mediaPeaks, (_e, id: string) =>
     asResult(() => loadPeaks(requireProject(ctx), String(id), (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs))),
   );
+
+  // Annotations. Every successful write tells the renderer which media changed.
+  const annotationOptions = (project: OpenProject): StoreOptions => ({
+    timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline,
+  });
+  const annotationWrite = async (work: (project: OpenProject) => Promise<Annotation>): Promise<Result<Annotation>> => {
+    const result = await asResult(() => work(requireProject(ctx)));
+    if (result.ok) ctx.window()?.webContents.send(IPC.annotationsChangedEvent, result.value.media);
+    return result;
+  };
+  ipcMain.handle(IPC.annotationsList, (_e, mediaId?: string) =>
+    asResult(() => listAnnotations(requireProject(ctx), typeof mediaId === 'string' ? mediaId : undefined)),
+  );
+  ipcMain.handle(IPC.annotationsAdd, (_e, input: unknown) => annotationWrite((p) => addAnnotation(p, input, annotationOptions(p))));
+  ipcMain.handle(IPC.annotationsUpdate, (_e, id: string, patch: unknown) => annotationWrite((p) => updateAnnotation(p, String(id), patch, annotationOptions(p))));
+  ipcMain.handle(IPC.annotationsRemove, (_e, id: string) => annotationWrite((p) => removeAnnotation(p, String(id))));
+  ipcMain.handle(IPC.annotationsRestore, (_e, annotation: unknown) => annotationWrite((p) => restoreAnnotation(p, annotation)));
 
   ipcMain.handle(IPC.engineState, () => ctx.engine.getState());
   ipcMain.handle(IPC.engineLogs, () => ctx.engine.getLogs());

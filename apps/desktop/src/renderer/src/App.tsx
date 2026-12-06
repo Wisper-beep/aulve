@@ -12,12 +12,18 @@ import {
   Toolbar,
   ToolbarButton,
   ToolbarDivider,
+  ToolbarRadioButton,
   Tooltip,
   webDarkTheme,
   webLightTheme,
 } from '@fluentui/react-components';
 import {
+  ArrowUpRight20Regular,
   Bot20Regular,
+  Circle20Regular,
+  Cursor20Regular,
+  Pen20Regular,
+  RectangleLandscape20Regular,
   CheckmarkCircle16Filled,
   DataHistogram20Regular,
   Dismiss16Regular,
@@ -35,12 +41,16 @@ import {
   WeatherSunny20Regular,
 } from '@fluentui/react-icons';
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AulveErrorInfo } from '@aulve/core';
+import { type Annotation, type AnnotationPatch, type AulveErrorInfo, GEOMETRY_KINDS, type Geometry, type NewAnnotation, applyAnnotationPatch, createTimeline, formatFrame } from '@aulve/core';
 import type { EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, OpenProject, Result, Selection, Settings } from '../../shared/api';
+import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
+import { AnnotationLayer } from './components/AnnotationLayer';
+import { AnnotationPanel } from './components/AnnotationPanel';
 import { ComingSoon } from './components/common';
 import { Inspector, isEngineBusy } from './components/Inspector';
 import { MediaPanel } from './components/MediaPanel';
 import { Preview } from './components/Preview';
+import logoUrl from './assets/logo.png';
 import { TimelineView } from './components/Timeline';
 import { Welcome } from './components/Welcome';
 import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
@@ -48,7 +58,15 @@ import { useShellStyles } from './styles';
 
 const api = window.aulve;
 
-type Notice = { intent: 'error' | 'success' | 'warning'; title: string; body?: string; code?: string };
+type Notice = { intent: 'error' | 'success' | 'warning'; title: string; body?: string; code?: string; action?: { label: string; run: () => void } };
+
+const TOOLS: Array<[Tool, ReactElement, MessageKey]> = [
+  ['select', <Cursor20Regular key="select" />, 'ann.tool.select'],
+  ['region', <RectangleLandscape20Regular key="region" />, 'ann.tool.region'],
+  ['point', <Circle20Regular key="point" />, 'ann.tool.point'],
+  ['path', <ArrowUpRight20Regular key="path" />, 'ann.tool.path'],
+  ['stroke', <Pen20Regular key="stroke" />, 'ann.tool.stroke'],
+];
 
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -80,8 +98,17 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [peaks, setPeaks] = useState<MediaPeaks | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [selectedAnn, setSelectedAnn] = useState<string | null>(null);
+  const [tool, setTool] = useState<Tool>('select');
+  /** Bumped to move focus to the note field (after drawing or adding). */
+  const [focusToken, setFocusToken] = useState(0);
   const frameRef = useRef(frame);
   frameRef.current = frame;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  /** Latest edit number per annotation (see patchAnnotation). */
+  const patchSeq = useRef(new Map<string, number>());
 
   useEffect(() => {
     document.documentElement.lang = settings.language;
@@ -117,6 +144,29 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
   const active = media.find((m) => m.ref.id === activeId) ?? null;
 
+  // Annotations of the active media, reloaded whenever its file changes.
+  const reloadAnnotations = useCallback(
+    (mediaId: string) => {
+      void api.annotations.list(mediaId).then((r) => {
+        if (!r.ok) return setNotice(errorNotice(t, r.error));
+        if (activeIdRef.current === mediaId) setAnnotations(r.value);
+      });
+    },
+    [t],
+  );
+  useEffect(() => {
+    setAnnotations([]);
+    setSelectedAnn(null);
+    if (project && activeId) reloadAnnotations(activeId);
+  }, [project?.dir, activeId, reloadAnnotations]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(
+    () =>
+      api.annotations.onChanged((mediaId) => {
+        if (mediaId === activeIdRef.current) reloadAnnotations(mediaId);
+      }),
+    [reloadAnnotations],
+  );
+
   // Frame timeline of the active media.
   useEffect(() => {
     setTimeline(null);
@@ -143,8 +193,85 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     };
   }, [active?.ref.id, active?.status, active?.summary?.fingerprint]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const frameTimeline = useMemo(() => (timeline ? createTimeline(timeline.timeline) : null), [timeline]);
+  const resolved = useMemo(
+    () => (frameTimeline && activeId ? resolveAnnotations(annotations, activeId, frameTimeline) : []),
+    [annotations, activeId, frameTimeline],
+  );
+  const visible = resolved.filter((i) => i.start >= 0 && frame >= i.start && frame <= i.end && GEOMETRY_KINDS.includes(i.a.kind) && i.a.geometry);
+  const sel = selection && selection.mediaId === activeId ? selection : null;
+
+  const createAnnotation = async (input: NewAnnotation) => {
+    const r = await api.annotations.add(input);
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    setAnnotations((prev) => (prev.some((a) => a.id === r.value.id) ? prev : [...prev, r.value]));
+    setSelectedAnn(r.value.id);
+    setFocusToken((n) => n + 1);
+  };
+  const onDraw = (kind: DrawKind, geometry: Geometry) => {
+    if (!frameTimeline || !activeId) return;
+    void createAnnotation({ media: activeId, kind, at: addressForNow(frameTimeline, frameRef.current, sel), geometry });
+  };
+  const addRange = () => {
+    if (!frameTimeline || !activeId) return;
+    if (!sel) return setNotice({ intent: 'warning', title: t('ann.needSelection') });
+    const at = sel.end > sel.start ? `${formatFrame(frameTimeline, sel.start)}..${formatFrame(frameTimeline, sel.end)}` : formatFrame(frameTimeline, sel.start);
+    void createAnnotation({ media: activeId, kind: 'range', at });
+  };
+  const addComment = () => {
+    if (!frameTimeline || !activeId) return;
+    void createAnnotation({ media: activeId, kind: 'comment', at: addressForNow(frameTimeline, frameRef.current, sel) });
+  };
+  const patchAnnotation = async (id: string, patch: AnnotationPatch) => {
+    const now = new Date().toISOString();
+    setAnnotations((prev) => prev.map((a) => (a.id === id ? applyAnnotationPatch(a, patch, now) : a))); // optimistic
+    // Quick successive edits: only the reply to the latest one replaces the local state,
+    // otherwise an older reply would briefly undo the newer optimistic changes.
+    const seq = (patchSeq.current.get(id) ?? 0) + 1;
+    patchSeq.current.set(id, seq);
+    const r = await api.annotations.update(id, patch);
+    if (r.ok) {
+      if (patchSeq.current.get(id) === seq) setAnnotations((prev) => prev.map((a) => (a.id === id ? r.value : a)));
+    } else {
+      setNotice(errorNotice(t, r.error));
+      if (activeIdRef.current) reloadAnnotations(activeIdRef.current);
+    }
+  };
+  const retime = (id: string) => {
+    if (frameTimeline) void patchAnnotation(id, { at: addressForNow(frameTimeline, frameRef.current, sel) });
+  };
+  const restoreAnnotation = async (removed: Annotation) => {
+    setNotice(null);
+    const r = await api.annotations.restore(removed);
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    setAnnotations((prev) => (prev.some((a) => a.id === removed.id) ? prev : [...prev, r.value]));
+    setSelectedAnn(removed.id);
+  };
+  const deleteAnnotation = async (id: string) => {
+    const r = await api.annotations.remove(id);
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    setSelectedAnn((s) => (s === id ? null : s));
+    const removed = r.value;
+    setNotice({ intent: 'success', title: t('ann.deleted', { id }), action: { label: t('ann.undo'), run: () => void restoreAnnotation(removed) } });
+  };
+  const selectAnnotation = (item: ResolvedAnnotation) => {
+    setSelectedAnn(item.a.id);
+    if (item.start >= 0 && (frameRef.current < item.start || frameRef.current > item.end)) {
+      setPlaying(false);
+      setFrame(item.start);
+    }
+  };
+  // The keyboard handler is registered once per media; it reads the latest state and actions here.
+  const uiRef = useRef({ tool, selectedAnn });
+  uiRef.current = { tool, selectedAnn };
+  const actionsRef = useRef({ addRange, addComment, deleteAnnotation });
+  actionsRef.current = { addRange, addComment, deleteAnnotation };
+
   // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Home/End,
-  // I/O set the selection's in/out points at the current frame, Esc clears it.
+  // I/O set the selection's in/out points at the current frame. Annotation
+  // tools V/R/P/A/D, M annotates the selection, C adds a note, Del deletes.
+  // Esc steps back: drawing tool -> selected annotation -> selection.
   useEffect(() => {
     if (!timeline || !activeId) return;
     const count = timeline.frameCount;
@@ -169,8 +296,31 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
         });
         return;
       }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        const toolKey = TOOL_KEYS[k];
+        if (toolKey) {
+          e.preventDefault();
+          setTool(toolKey);
+          return;
+        }
+        if (k === 'm' || k === 'c') {
+          e.preventDefault();
+          if (k === 'm') actionsRef.current.addRange();
+          else actionsRef.current.addComment();
+          return;
+        }
+        const selectedId = uiRef.current.selectedAnn;
+        if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+          e.preventDefault();
+          void actionsRef.current.deleteAnnotation(selectedId);
+          return;
+        }
+      }
       if (e.key === 'Escape') {
-        setSelection(null);
+        if (uiRef.current.tool !== 'select') setTool('select');
+        else if (uiRef.current.selectedAnn) setSelectedAnn(null);
+        else setSelection(null);
         return;
       }
       const step = e.shiftKey ? 10 : 1;
@@ -226,6 +376,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       <FluentProvider theme={settings.theme === 'dark' ? webDarkTheme : webLightTheme} style={{ height: '100%' }}>
         <div className={styles.shell}>
           <header className={styles.cmd}>
+            <img src={logoUrl} alt="" width={20} height={20} className={styles.logo} />
             <Text className={styles.brand}>Aulve</Text>
             {project && <Text className={styles.projectName}>{project.manifest.name}</Text>}
             <Toolbar size="small">
@@ -284,7 +435,38 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
           <main className={styles.main}>
             {project && active && timeline ? (
-              <Preview item={active} timelineFile={timeline} frame={frame} playing={playing} onFrame={setFrame} onPlayingChange={setPlaying} />
+              <Preview
+                item={active}
+                timelineFile={timeline}
+                frame={frame}
+                playing={playing}
+                onFrame={setFrame}
+                onPlayingChange={setPlaying}
+                headerExtra={
+                  <>
+                    <span className={styles.spacer} />
+                    <Toolbar size="small" checkedValues={{ tool: [tool] }} onCheckedValueChange={(_e, d) => d.checkedItems[0] && setTool(d.checkedItems[0] as Tool)} aria-label={t('ann.title')}>
+                      {TOOLS.map(([name, icon, label]) => (
+                        <Tooltip key={name} content={t(label)} relationship="label">
+                          <ToolbarRadioButton name="tool" value={name} icon={icon} appearance="subtle" data-testid={`tool-${name}`} />
+                        </Tooltip>
+                      ))}
+                    </Toolbar>
+                  </>
+                }
+                renderOverlay={(rect) => (
+                  <AnnotationLayer
+                    rect={rect}
+                    items={visible}
+                    selectedId={selectedAnn}
+                    tool={tool}
+                    interactive={!playing}
+                    onSelect={setSelectedAnn}
+                    onCreate={onDraw}
+                    onGeometry={(id, geometry) => void patchAnnotation(id, { geometry })}
+                  />
+                )}
+              />
             ) : (
               <section className={styles.pane}>
                 <div className={styles.paneHeader}>
@@ -314,6 +496,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   setFrame(f);
                 }}
                 onSelection={setSelection}
+                annotations={resolved}
+                selectedAnnotation={selectedAnn}
+                onSelectAnnotation={selectAnnotation}
               />
             ) : (
               <section className={styles.pane}>
@@ -327,7 +512,29 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             )}
           </main>
 
-          <Inspector project={project} media={active} engine={engine} logs={logs} />
+          <Inspector
+            project={project}
+            media={active}
+            engine={engine}
+            logs={logs}
+            top={
+              active && frameTimeline ? (
+                <AnnotationPanel
+                  mediaId={active.ref.id}
+                  items={resolved}
+                  selectedId={selectedAnn}
+                  focusToken={focusToken}
+                  hasSelection={sel !== null}
+                  onSelect={selectAnnotation}
+                  onAddRange={addRange}
+                  onAddComment={addComment}
+                  onPatch={(id, patch) => void patchAnnotation(id, patch)}
+                  onRetime={retime}
+                  onDelete={(id) => void deleteAnnotation(id)}
+                />
+              ) : null
+            }
+          />
 
           <footer className={styles.status}>
             <EngineStatus engine={engine} />
@@ -351,7 +558,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   </>
                 )}
               </MessageBarBody>
-              <MessageBarActions containerAction={<Button appearance="transparent" aria-label={t('error.dismiss')} icon={<Dismiss16Regular />} onClick={() => setNotice(null)} />} />
+              <MessageBarActions containerAction={<Button appearance="transparent" aria-label={t('error.dismiss')} icon={<Dismiss16Regular />} onClick={() => setNotice(null)} />}>
+                {notice.action && (
+                  <Button size="small" onClick={notice.action.run} data-testid="notice-action">
+                    {notice.action.label}
+                  </Button>
+                )}
+              </MessageBarActions>
             </MessageBar>
           </div>
         )}

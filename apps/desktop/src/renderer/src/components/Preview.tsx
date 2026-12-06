@@ -10,14 +10,15 @@ import { Button, Caption1, Spinner, Tooltip, makeStyles, tokens } from '@fluentu
 import { ChevronDoubleLeft20Regular, ChevronDoubleRight20Regular, Next20Regular, Pause20Regular, Play20Regular, Previous20Regular } from '@fluentui/react-icons';
 import { createTimeline, formatFrame, frameAtSeconds, frameMidSeconds, frameSeconds } from '@aulve/core';
 import { ALL_FORMATS, CanvasSink, Input, UrlSource } from 'mediabunny';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MediaItem, MediaTimeline } from '../../../shared/api';
 import { mediaUrl } from '../../../shared/media-url';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import type { PictureRect } from './AnnotationLayer';
 
 const useStyles = makeStyles({
-  stage: { position: 'relative', flexGrow: 1, minHeight: 0, backgroundColor: '#000' },
+  stage: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden', backgroundColor: '#000' },
   layer: { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' },
   hidden: { opacity: 0, pointerEvents: 'none' },
   center: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: tokens.spacingHorizontalXXL, color: tokens.colorNeutralForeground3, textAlign: 'center' },
@@ -35,9 +36,21 @@ export interface PreviewProps {
   playing: boolean;
   onFrame: (frame: number) => void;
   onPlayingChange: (playing: boolean) => void;
+  /** Extra controls in the header (annotation tools). */
+  headerExtra?: ReactNode;
+  /** Layer drawn over the picture, given the picture's rectangle inside the stage. */
+  renderOverlay?: (rect: PictureRect) => ReactNode;
 }
 
-export function Preview({ item, timelineFile, frame, playing, onFrame, onPlayingChange }: PreviewProps) {
+/** Where an object-fit: contain picture of size w x h lands in a box. */
+function containRect(box: { w: number; h: number }, pic: { w: number; h: number }): PictureRect {
+  const s = Math.min(box.w / pic.w, box.h / pic.h);
+  const width = pic.w * s;
+  const height = pic.h * s;
+  return { left: (box.w - width) / 2, top: (box.h - height) / 2, width, height };
+}
+
+export function Preview({ item, timelineFile, frame, playing, onFrame, onPlayingChange, headerExtra, renderOverlay }: PreviewProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -57,12 +70,26 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
   const [errorText, setErrorText] = useState('');
   /** Last completed decode: which frame was requested and which frame the decoder returned. */
   const [decoded, setDecoded] = useState<{ requested: number; got: number } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState<{ w: number; h: number } | null>(null);
+  const initialPicture = item.summary?.width && item.summary.height ? { w: item.summary.width, h: item.summary.height } : null;
+  /** Size of the decoded picture; the annotation layer is laid over exactly this. */
+  const [picture, setPicture] = useState<{ w: number; h: number } | null>(initialPicture);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setStage({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Open the file with Mediabunny.
   useEffect(() => {
     let disposed = false;
     setStatus('loading');
     setDecoded(null);
+    setPicture(item.summary?.width && item.summary.height ? { w: item.summary.width, h: item.summary.height } : null);
     const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url) });
     (async () => {
       try {
@@ -124,6 +151,9 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
         if (wc && canvas) {
           canvas.width = wc.canvas.width;
           canvas.height = wc.canvas.height;
+          const w = wc.canvas.width;
+          const h = wc.canvas.height;
+          setPicture((p) => (p && p.w === w && p.h === h ? p : { w, h }));
           canvas.getContext('2d')?.drawImage(wc.canvas, 0, 0);
           setDecoded({ requested: target, got: frameAtSeconds(tl, wc.timestamp - s.first) });
         }
@@ -206,10 +236,12 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
           #{frame} / {tl.count - 1} · {frameSeconds(tl, frame).toFixed(3)} s{timelineFile.vfr ? ` · ${t('media.vfr')}` : ''}
         </span>
         {mismatch && <Caption1 className={styles.warn}>{t('preview.mismatch', { decoded: String(shown) })}</Caption1>}
+        {headerExtra}
       </div>
-      <div className={styles.stage} data-testid="preview" data-status={status} data-frame={frame} data-decoded-frame={shown ?? ''} data-playing={playing}>
+      <div ref={stageRef} className={styles.stage} data-testid="preview" data-status={status} data-frame={frame} data-decoded-frame={shown ?? ''} data-playing={playing}>
         <video ref={videoRef} src={url} preload="auto" className={`${styles.layer} ${playing ? '' : styles.hidden}`} />
         <canvas ref={canvasRef} className={`${styles.layer} ${playing ? styles.hidden : ''}`} />
+        {renderOverlay && status === 'ready' && stage && picture && stage.w > 0 && stage.h > 0 && renderOverlay(containRect(stage, picture))}
         {status === 'loading' && (
           <div className={styles.center}>
             <Spinner size="small" />

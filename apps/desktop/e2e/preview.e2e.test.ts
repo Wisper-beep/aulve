@@ -6,104 +6,28 @@
  * The clips draw their own frame index, so screenshots in e2e-output/ can be
  * checked by eye as well.
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import electronPath from 'electron';
-import { type ElectronApplication, type Page, _electron } from 'playwright-core';
+import { join } from 'node:path';
+import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { locateUv } from '../src/main/engine/manager.js';
-import { createProject } from '../src/main/project/project-store.js';
-import type { AulveApi } from '../src/shared/api.js';
+import { type Session, canRunE2e, helpers, outDir, startSession, waitFor } from './harness.js';
 
-const appDir = resolve(__dirname, '..');
-const mainJs = join(appDir, 'out', 'main', 'index.js');
-const engineDir = resolve(appDir, '..', '..', 'engine');
-const outDir = resolve(process.env.AULVE_E2E_OUT ?? join(appDir, '..', '..', 'e2e-output'));
-const uv = locateUv([process.env.AULVE_UV ?? '']);
-
-let root: string;
-let app: ElectronApplication;
+let session: Session;
 let page: Page;
+let h: ReturnType<typeof helpers>;
+const previewState = () => h.previewState();
+const expectFrame = (n: number, label?: string) => h.expectFrame(n, label);
+const press = (key: string, times = 1) => h.press(key, times);
+const selectMedia = (id: string) => h.selectMedia(id);
 
-async function waitFor<T>(what: string, probe: () => Promise<T>, ok: (v: T) => boolean, timeoutMs = 30_000): Promise<T> {
-  const started = Date.now();
-  let last: T = await probe();
-  while (!ok(last)) {
-    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${what}; last value: ${JSON.stringify(last)}`);
-    await new Promise((r) => setTimeout(r, 100));
-    last = await probe();
-  }
-  return last;
-}
-
-const previewState = () =>
-  page.locator('[data-testid="preview"]').evaluate((el) => ({
-    status: el.getAttribute('data-status'),
-    frame: Number(el.getAttribute('data-frame')),
-    decoded: el.getAttribute('data-decoded-frame') === '' ? null : Number(el.getAttribute('data-decoded-frame')),
-    playing: el.getAttribute('data-playing') === 'true',
-  }));
-
-/** Wait until frame `n` is selected and Mediabunny has drawn exactly that frame. */
-async function expectFrame(n: number, label?: string): Promise<void> {
-  await waitFor(`decoded frame ${n}`, previewState, (s) => s.status === 'ready' && s.frame === n && s.decoded === n);
-  if (label) expect(await page.getByTestId('frame-label').textContent()).toBe(label);
-}
-
-async function press(key: string, times = 1): Promise<void> {
-  for (let i = 0; i < times; i++) await page.keyboard.press(key);
-}
-
-async function selectMedia(id: string): Promise<void> {
-  await page.getByTestId(`media-item-${id}`).click();
-  await page.locator('body').click({ position: { x: 5, y: 300 } }); // move focus off the list button
-  await press('Home'); // re-selecting the active media keeps its frame
-  await expectFrame(0);
-}
-
-describe.skipIf(!uv || !existsSync(mainJs))('preview e2e (needs uv and a build)', () => {
+describe.skipIf(!canRunE2e)('preview e2e (needs uv and a build)', () => {
   beforeAll(async () => {
-    const log = (msg: string) => console.log(`[e2e] ${msg}`);
-    await mkdir(outDir, { recursive: true });
-    root = await mkdtemp(join(tmpdir(), 'aulve e2e 测试 '));
-    const clips = join(root, '素材');
-    execFileSync(uv!, ['run', '--project', engineDir, 'aulve-engine', 'synth', clips], { stdio: 'pipe' });
-    const project = await createProject(join(root, '预览 项目'));
-    log(`clips and project ready in ${root}`);
-
-    app = await _electron.launch({
-      executablePath: electronPath as unknown as string,
-      // CI runners cannot set up Chromium's SUID sandbox on Linux.
-      args: [...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []), mainJs, project.dir],
-      env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata') },
-    });
-    app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
-    page = await app.firstWindow();
-    log('window open; waiting for the engine');
-    const engine = await waitFor(
-      'engine ready',
-      () => page.evaluate(() => (globalThis as unknown as { aulve: AulveApi }).aulve.engine.state()),
-      (s) => s.phase === 'ready' || s.phase === 'error',
-      10 * 60_000,
-    );
-    if (engine.phase !== 'ready') throw new Error(`engine failed: ${JSON.stringify(engine.error)}`);
-    log(`engine ready in ${engine.startupMs} ms`);
-
-    const report = await page.evaluate(
-      (paths) => (globalThis as unknown as { aulve: AulveApi }).aulve.media.importFiles(paths, 'link'),
-      ['cfr30.webm', 'ntsc.webm', 'vfr.webm', 'offset.webm'].map((n) => join(clips, n)),
-    );
-    if (!report.ok || report.value.added.length !== 4) throw new Error(`import failed: ${JSON.stringify(report)}`);
-    log('media imported');
-    await waitFor('media list', () => page.locator('[data-testid^="media-item-"]').count(), (n) => n === 4);
+    session = await startSession('预览 项目', ['cfr30.webm', 'ntsc.webm', 'vfr.webm', 'offset.webm']);
+    page = session.page;
+    h = helpers(page);
   });
 
   afterAll(async () => {
-    await app?.close();
-    if (root) await rm(root, { recursive: true, force: true });
+    await session?.close();
   });
 
   it('steps frame by frame on 30 fps media', async () => {

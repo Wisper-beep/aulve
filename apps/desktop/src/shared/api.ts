@@ -2,7 +2,9 @@
  * Types shared by the main process, the preload bridge and the renderer.
  * Only plain JSON-serializable data crosses the IPC boundary.
  */
-import type { AulveErrorInfo, MediaRef, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
+import type { Annotation, AnnotationPatch, AulveErrorInfo, MediaRef, NewAnnotation, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
+
+export type { Annotation, AnnotationPatch, NewAnnotation };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: AulveErrorInfo };
 
@@ -160,6 +162,17 @@ export interface AulveApi {
     onState(listener: (state: EngineState) => void): () => void;
     onLog(listener: (line: LogLine) => void): () => void;
   };
+  annotations: {
+    /** Annotations of one media, or of every media when `mediaId` is omitted. */
+    list(mediaId?: string): Promise<Result<Annotation[]>>;
+    add(input: NewAnnotation): Promise<Result<Annotation>>;
+    update(id: string, patch: AnnotationPatch): Promise<Result<Annotation>>;
+    remove(id: string): Promise<Result<Annotation>>;
+    /** Undo a removal: put the annotation back with its id. */
+    restore(annotation: Annotation): Promise<Result<Annotation>>;
+    /** Fires with the media id whose annotation file changed. */
+    onChanged(listener: (mediaId: string) => void): () => void;
+  };
 }
 
 export const IPC = {
@@ -183,4 +196,10 @@ export const IPC = {
   engineRestart: 'engine:restart',
   engineStateEvent: 'engine:state-event',
   engineLogEvent: 'engine:log-event',
+  annotationsList: 'annotations:list',
+  annotationsAdd: 'annotations:add',
+  annotationsUpdate: 'annotations:update',
+  annotationsRemove: 'annotations:remove',
+  annotationsRestore: 'annotations:restore',
+  annotationsChangedEvent: 'annotations:changed-event',
 } as const;

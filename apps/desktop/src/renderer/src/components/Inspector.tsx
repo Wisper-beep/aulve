@@ -1,6 +1,6 @@
 import { Badge, Button, Caption1, Divider, MessageBar, MessageBarBody, MessageBarTitle, Subtitle2, mergeClasses, makeStyles, tokens } from '@fluentui/react-components';
 import { ArrowClockwise20Regular, FolderOpen20Regular } from '@fluentui/react-icons';
-import { useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import type { EngineState, LogLine, MediaItem, OpenProject } from '../../../shared/api';
 import { phaseKey, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
@@ -27,10 +27,29 @@ export function isEngineBusy(engine: EngineState): boolean {
   return engine.phase === 'locating-uv' || engine.phase === 'preparing' || engine.phase === 'starting';
 }
 
-export function Inspector({ project, media, engine, logs }: { project: OpenProject | null; media: MediaItem | null; engine: EngineState; logs: LogLine[] }) {
+export function Inspector({
+  project,
+  media,
+  engine,
+  logs,
+  top,
+}: {
+  project: OpenProject | null;
+  media: MediaItem | null;
+  engine: EngineState;
+  logs: LogLine[];
+  /** Shown first: the annotation panel when a video is open. */
+  top?: ReactNode;
+}) {
   const styles = useShellStyles();
   return (
     <aside className={styles.inspector}>
+      {top && (
+        <>
+          {top}
+          <Divider className={styles.divider} />
+        </>
+      )}
       {media && (
         <>
           <MediaSection item={media} />

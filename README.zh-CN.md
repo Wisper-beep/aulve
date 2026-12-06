@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/aulve-icon-256.png" width="128" height="128" alt="Aulve logo"></p>
+
 # Aulve
 
 [English](README.md)
@@ -6,7 +8,7 @@ Aulve 是一个和 AI agent 一起做视频的桌面工作台。你直接把意�
 
 不接 AI 也能用（时间轴、分析、模板、渲染）；接上 Claude Code 等 AI harness 更强。
 
-> **状态：早期开发（M0 骨架）。** 应用可以启动、新建和打开项目，并启动 Python 分析引擎。视频导入、标注、分析、模板和 MCP 服务在后续里程碑中实现，目前还不能用于实际工作。
+> **状态：早期开发（M1 进行中）。** 应用可以新建和打开项目、启动 Python 分析引擎、导入视频、逐帧预览，时间轴上有波形并能按帧框选。标注、需求包、MCP 服务、分析和模板在后续步骤中实现，目前还不能用于实际工作。
 
 ## 设计文档
 

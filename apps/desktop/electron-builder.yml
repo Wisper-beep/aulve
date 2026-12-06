@@ -10,6 +10,8 @@ files:
   - out/**
   - "!out/**/*.map"
   - package.json
+  # Window icon (src/main imports it with ?asset); build/icon.* are the app icons.
+  - resources/icon.png
 asar: true
 npmRebuild: false
 publish: null

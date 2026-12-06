@@ -20,6 +20,7 @@ export const useShellStyles = makeStyles({
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground2,
   },
+  logo: { display: 'block', flexShrink: 0, marginRight: tokens.spacingHorizontalS },
   brand: { fontWeight: tokens.fontWeightSemibold, marginRight: tokens.spacingHorizontalS },
   projectName: { color: tokens.colorNeutralForeground2, maxWidth: '320px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   spacer: { flexGrow: 1 },
