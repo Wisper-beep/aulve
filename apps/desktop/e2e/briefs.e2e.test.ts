@@ -7,8 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Brief } from '@aulve/core';
 import type { Page } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Session, canRunE2e, helpers, outDir, startSession, waitFor } from './harness.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { type Session, canRunE2e, captureFailure, helpers, outDir, startSession, waitFor } from './harness.js';
 
 let session: Session;
 let page: Page;
@@ -47,6 +47,10 @@ describe.skipIf(!canRunE2e)('brief e2e (needs uv and a build)', () => {
 
   afterAll(async () => {
     await session?.close();
+  });
+
+  afterEach(async ({ task }) => {
+    if (task.result?.state === 'fail') await captureFailure(page, task.name);
   });
 
   it('prefills a brief from the selection and hands it to an agent', async () => {

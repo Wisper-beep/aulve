@@ -46,6 +46,16 @@ export interface Session {
 }
 
 /** Make synthetic clips and a project, start the app on it, wait for the engine and import `clipNames`. */
+/** After a failed test: a screenshot plus what the page shows (notice text, focus), to tell app bugs from test races. */
+export async function captureFailure(page: Page, name: string): Promise<void> {
+  const file = join(outDir, `FAILED ${name.replace(/[^w一-鿿-]+/g, '_').slice(0, 80)}.png`);
+  await page.screenshot({ path: file }).catch(() => undefined);
+  const state = await page
+    .evaluate('({ notice: document.querySelector("[data-testid=notice]")?.innerText ?? null, focus: document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName ?? null })')
+    .catch((e: unknown) => String(e));
+  console.log(`[e2e] failure state for "${name}": ${JSON.stringify(state)} -> ${file}`);
+}
+
 export async function startSession(projectName: string, clipNames: string[]): Promise<Session> {
   const log = (msg: string) => console.log(`[e2e] ${msg}`);
   await mkdir(outDir, { recursive: true });
@@ -63,6 +73,12 @@ export async function startSession(projectName: string, clipNames: string[]): Pr
   });
   app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
   const page = await app.firstWindow();
+  // AULVE_E2E_WINDOW=1024x640 runs the suite at another window size (CI screens are smaller than a desktop's).
+  const size = /^(d+)x(d+)$/.exec(process.env.AULVE_E2E_WINDOW ?? '');
+  if (size) {
+    await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]?.setContentSize(w, h), [Number(size[1]), Number(size[2])] as [number, number]);
+    log(`window content size ${size[1]}x${size[2]}`);
+  }
   // An expression string runs through DevTools, so the renderer's CSP (no eval) does not apply.
   const api = <T>(fn: (api: AulveApi, arg: unknown) => Promise<T>, arg?: unknown): Promise<T> =>
     page.evaluate(`(${fn.toString()})(globalThis.aulve, ${JSON.stringify(arg ?? null)})`) as Promise<T>;
@@ -129,5 +145,9 @@ export function helpers(page: Page) {
     await expectFrame(n);
   };
 
-  return { previewState, expectFrame, press, focusBody, selectMedia, gotoFrame };
+  /** The renderer focuses the note field after a new annotation arrives; on a slow machine that lags the file write. */
+  const noteFocused = () =>
+    waitFor('note field focused', () => page.evaluate('document.activeElement && document.activeElement.getAttribute("data-testid")'), (v) => v === 'ann-text');
+
+  return { previewState, expectFrame, press, focusBody, selectMedia, gotoFrame, noteFocused };
 }

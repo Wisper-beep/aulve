@@ -8,8 +8,8 @@
  */
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Session, canRunE2e, helpers, outDir, startSession, waitFor } from './harness.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { type Session, canRunE2e, captureFailure, helpers, outDir, startSession, waitFor } from './harness.js';
 
 let session: Session;
 let page: Page;
@@ -28,6 +28,10 @@ describe.skipIf(!canRunE2e)('preview e2e (needs uv and a build)', () => {
 
   afterAll(async () => {
     await session?.close();
+  });
+
+  afterEach(async ({ task }) => {
+    if (task.result?.state === 'fail') await captureFailure(page, task.name);
   });
 
   it('steps frame by frame on 30 fps media', async () => {

@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createProject, openProject, writeManifest } from '../src/main/project/project-store.js';
+import { createProject, openProject, renameWithRetry, writeManifest, writeTextAtomic } from '../src/main/project/project-store.js';
 
 let base: string;
 
@@ -80,5 +80,40 @@ describe('project store', () => {
     await writeManifest(dir, opened.manifest);
     expect(JSON.parse(await readFile(join(dir, 'aulve.json'), 'utf8')).future).toBe(1);
     expect((await readdir(dir)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+describe('atomic writes', () => {
+  const failing = (codes: string[]) => {
+    const calls: string[] = [];
+    const renameFile = async (from: string, to: string) => {
+      calls.push(`${from}->${to}`);
+      const code = codes.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+    };
+    return { calls, renameFile };
+  };
+
+  it('retries a rename while the target is briefly locked', async () => {
+    const f = failing(['EPERM', 'EBUSY', 'EACCES']);
+    await renameWithRetry('a', 'b', { renameFile: f.renameFile });
+    expect(f.calls).toHaveLength(4);
+  });
+
+  it('gives up after the last attempt and does not retry other errors', async () => {
+    const locked = failing(Array(5).fill('EPERM'));
+    await expect(renameWithRetry('a', 'b', { attempts: 3, renameFile: locked.renameFile })).rejects.toMatchObject({ code: 'EPERM' });
+    expect(locked.calls).toHaveLength(3);
+    const missing = failing(['ENOENT']);
+    await expect(renameWithRetry('a', 'b', { renameFile: missing.renameFile })).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(missing.calls).toHaveLength(1);
+  });
+
+  it('replaces the file and leaves no temp files', async () => {
+    const file = join(base, '标注.json');
+    await writeTextAtomic(file, 'one');
+    await writeTextAtomic(file, 'two');
+    expect(await readFile(file, 'utf8')).toBe('two');
+    expect((await readdir(base)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
 });

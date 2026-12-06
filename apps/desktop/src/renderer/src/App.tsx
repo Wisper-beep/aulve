@@ -92,6 +92,12 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [engine, setEngine] = useState<EngineState>({ phase: 'idle' });
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
+  useEffect(() => {
+    if (!notice || notice.intent === 'error') return;
+    const ms = notice.action ? 10_000 : notice.intent === 'success' ? 6_000 : 8_000;
+    const timer = setTimeout(() => setNotice((n) => (n === notice ? null : n)), ms);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<MediaTimeline | null>(null);
@@ -110,7 +116,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [selectedAnn, setSelectedAnn] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   /** Bumped to move focus to the note field (after drawing or adding). */
-  const [focusToken, setFocusToken] = useState(0);
+  /** A newly created annotation whose note field should take focus once. */
+  const [noteFocus, setNoteFocus] = useState<string | null>(null);
   const frameRef = useRef(frame);
   frameRef.current = frame;
   const activeIdRef = useRef(activeId);
@@ -240,7 +247,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     if (!r.ok) return setNotice(errorNotice(t, r.error));
     setAnnotations((prev) => (prev.some((a) => a.id === r.value.id) ? prev : [...prev, r.value]));
     setSelectedAnn(r.value.id);
-    setFocusToken((n) => n + 1);
+    setNoteFocus(r.value.id);
   };
   const onDraw = (kind: DrawKind, geometry: Geometry) => {
     if (!frameTimeline || !activeId) return;
@@ -650,7 +657,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   mediaId={active.ref.id}
                   items={resolved}
                   selectedId={selectedAnn}
-                  focusToken={focusToken}
+                  noteFocus={noteFocus}
+                  onNoteFocused={() => setNoteFocus(null)}
                   hasSelection={sel !== null}
                   onSelect={selectAnnotation}
                   onAddRange={addRange}
@@ -670,6 +678,31 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               {t('status.mcp')}
             </span>
           </footer>
+
+          {/* Notices sit over the preview column only, so they never cover the panels or the inspector. */}
+          {notice && (
+            <div className={styles.toast} data-testid="notice" data-intent={notice.intent}>
+              <MessageBar intent={notice.intent} layout="multiline">
+                <MessageBarBody>
+                  <MessageBarTitle>{notice.title}</MessageBarTitle>
+                  <span style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{notice.body}</span>
+                  {notice.code && (
+                    <>
+                      <br />
+                      <Caption1 className={styles.mono}>{notice.code}</Caption1>
+                    </>
+                  )}
+                </MessageBarBody>
+                <MessageBarActions containerAction={<Button appearance="transparent" aria-label={t('error.dismiss')} icon={<Dismiss16Regular />} onClick={() => setNotice(null)} />}>
+                  {notice.action && (
+                    <Button size="small" onClick={notice.action.run} data-testid="notice-action">
+                      {notice.action.label}
+                    </Button>
+                  )}
+                </MessageBarActions>
+              </MessageBar>
+            </div>
+          )}
         </div>
 
         {composer && (
@@ -681,29 +714,6 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           />
         )}
 
-        {notice && (
-          <div className={styles.toast} data-testid="notice" data-intent={notice.intent}>
-            <MessageBar intent={notice.intent} layout="multiline">
-              <MessageBarBody>
-                <MessageBarTitle>{notice.title}</MessageBarTitle>
-                <span style={{ whiteSpace: 'pre-line' }}>{notice.body}</span>
-                {notice.code && (
-                  <>
-                    <br />
-                    <Caption1 className={styles.mono}>{notice.code}</Caption1>
-                  </>
-                )}
-              </MessageBarBody>
-              <MessageBarActions containerAction={<Button appearance="transparent" aria-label={t('error.dismiss')} icon={<Dismiss16Regular />} onClick={() => setNotice(null)} />}>
-                {notice.action && (
-                  <Button size="small" onClick={notice.action.run} data-testid="notice-action">
-                    {notice.action.label}
-                  </Button>
-                )}
-              </MessageBarActions>
-            </MessageBar>
-          </div>
-        )}
       </FluentProvider>
     </I18nContext.Provider>
   );

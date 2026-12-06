@@ -50,8 +50,9 @@ export interface AnnotationPanelProps {
   mediaId: string;
   items: ResolvedAnnotation[];
   selectedId: string | null;
-  /** Changes whenever the note field should take focus (after drawing). */
-  focusToken: number;
+  /** Id of a just-created annotation whose note field takes focus (once). */
+  noteFocus: string | null;
+  onNoteFocused: () => void;
   hasSelection: boolean;
   onSelect: (item: ResolvedAnnotation) => void;
   onAddRange: () => void;
@@ -61,7 +62,7 @@ export interface AnnotationPanelProps {
   onDelete: (id: string) => void;
 }
 
-export function AnnotationPanel({ mediaId, items, selectedId, focusToken, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete }: AnnotationPanelProps) {
+export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteFocused, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete }: AnnotationPanelProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -108,7 +109,7 @@ export function AnnotationPanel({ mediaId, items, selectedId, focusToken, hasSel
           ))}
         </div>
       )}
-      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} focusToken={focusToken} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} />}
+      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} noteFocus={noteFocus} onNoteFocused={onNoteFocused} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} />}
     </section>
   );
 }
@@ -116,14 +117,16 @@ export function AnnotationPanel({ mediaId, items, selectedId, focusToken, hasSel
 function AnnotationEditor({
   mediaId,
   item,
-  focusToken,
+  noteFocus,
+  onNoteFocused,
   onPatch,
   onRetime,
   onDelete,
 }: {
   mediaId: string;
   item: ResolvedAnnotation;
-  focusToken: number;
+  noteFocus: string | null;
+  onNoteFocused: () => void;
   onPatch: (id: string, patch: AnnotationPatch) => void;
   onRetime: (id: string) => void;
   onDelete: (id: string) => void;
@@ -141,9 +144,12 @@ function AnnotationEditor({
     savedText.current = a.text ?? '';
   }, [a.text]);
 
+  // Only a new annotation takes the focus; selecting one keeps the keyboard shortcuts working.
   useEffect(() => {
-    if (focusToken > 0) textRef.current?.focus();
-  }, [focusToken]);
+    if (noteFocus !== a.id) return;
+    textRef.current?.focus();
+    onNoteFocused();
+  }, [noteFocus, a.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveText = () => {
     if (text !== savedText.current) {

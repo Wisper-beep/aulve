@@ -7,8 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Annotation } from '@aulve/core';
 import type { Page } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Session, canRunE2e, helpers, outDir, startSession, waitFor } from './harness.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { type Session, canRunE2e, captureFailure, helpers, outDir, startSession, waitFor } from './harness.js';
 
 let session: Session;
 let page: Page;
@@ -62,6 +62,10 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     await session?.close();
   });
 
+  afterEach(async ({ task }) => {
+    if (task.result?.state === 'fail') await captureFailure(page, task.name);
+  });
+
   it('draws a region and edits note, focus tags and intent in the inspector', async () => {
     await h.gotoFrame(15);
     await h.press('r');
@@ -75,6 +79,7 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     expect(near(a.geometry?.x, 0.25) && near(a.geometry?.y, 0.25) && near(a.geometry?.w, 0.5) && near(a.geometry?.h, 0.25)).toBe(true);
 
     // Focus went to the note field: type, then Esc finishes and saves.
+    await h.noteFocused();
     await page.keyboard.type('要这个推镜头的手感，配色不要');
     await h.press('Escape');
     await annotation('a-0001', (x) => x.text === '要这个推镜头的手感，配色不要', 'note saved');
@@ -115,6 +120,7 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     const point = await annotation('a-0002', () => true, 'point written');
     expect(point).toMatchObject({ kind: 'point', at: '01s00f..02s00f' });
     expect(near(point.geometry?.x, 0.5) && near(point.geometry?.y, 0.5)).toBe(true);
+    await h.noteFocused();
     await h.press('Escape'); // leave the note field
 
     await h.press('a');
@@ -126,6 +132,7 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     expect(arrow.kind).toBe('path');
     expect(arrow.geometry?.points).toHaveLength(2);
     expect(near(arrow.geometry?.points?.[1]?.[0], 0.4)).toBe(true);
+    await h.noteFocused();
     await h.press('Escape');
 
     await h.press('d');
@@ -139,11 +146,12 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     expect(stroke.kind).toBe('stroke');
     expect(stroke.geometry?.points?.length).toBeGreaterThanOrEqual(4);
     expect(stroke.at).toBe('01s00f..02s00f');
+    await h.noteFocused();
     await h.press('Escape'); // note field
     await h.press('Escape'); // pen -> select tool
     expect(await page.getByTestId('annotation-layer').getAttribute('data-tool')).toBe('select');
 
-    expect(await visibleCount()).toBe(3);
+    await waitFor('three shapes shown', visibleCount, (n) => n === 3);
     await page.screenshot({ path: join(outDir, 'annotation-shapes.png') });
     await h.gotoFrame(61);
     expect(await visibleCount()).toBe(0);
@@ -160,7 +168,8 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     const moved = await annotation('a-0001', (a) => !near(a.geometry?.x, before.x!, 0.001), 'region moved');
     expect(near(moved.geometry?.x, before.x! + 0.1) && near(moved.geometry?.y, before.y! + 0.1) && near(moved.geometry?.w, before.w!, 0.001)).toBe(true);
 
-    // Drag the bottom-right handle out to (0.95, 0.9).
+    // Drag the bottom-right handle out to (0.95, 0.9), once the selected region shows its handles.
+    await waitFor('resize handles', () => page.locator('[data-ann-id="a-0001"][data-handle]').count(), (n) => n === 4);
     const g = moved.geometry!;
     await dragOnPicture([
       [g.x! + g.w!, g.y! + g.h!],
@@ -177,6 +186,7 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     const range = await annotation('a-0005', () => true, 'range written');
     expect(range).toMatchObject({ kind: 'range', at: '01s00f..02s00f' });
     expect(range.geometry).toBeUndefined();
+    await h.noteFocused();
     await h.press('Escape'); // leave the note field
     await h.press('Escape'); // deselect the annotation
     await h.press('Escape'); // clear the selection
@@ -185,6 +195,7 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     await h.press('c');
     const note = await annotation('a-0006', () => true, 'note written');
     expect(note).toMatchObject({ kind: 'comment', at: '02s10f' });
+    await h.noteFocused();
     await page.keyboard.type('这里节奏太快');
     await h.press('Escape');
     await annotation('a-0006', (a) => a.text === '这里节奏太快', 'note text saved');
@@ -205,6 +216,9 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     await page.mouse.click(xOf(70), box.y + 24 + 7);
     await waitFor('lane selection', () => page.getByTestId('ann-editor').getAttribute('data-id'), (v) => v === 'a-0006');
     await h.expectFrame(70); // selecting an annotation outside the current frame jumps to it
+    // Selecting (unlike creating) leaves the keyboard on the shortcuts, not in the note field.
+    await page.waitForTimeout(300);
+    expect(await page.evaluate('document.activeElement && document.activeElement.getAttribute("data-testid")')).not.toBe('ann-text');
 
     await h.focusBody();
     await h.press('Delete');

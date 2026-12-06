@@ -16,12 +16,36 @@ import {
 } from '@aulve/core';
 import type { OpenProject } from '../../shared/api.js';
 
+/**
+ * Errors a rename over an existing file gives on Windows while another program
+ * (an antivirus scan, a sync client, an agent reading the file) holds it open.
+ */
+const TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+/** Rename, retrying for about 2 s while the target is briefly locked (Windows). */
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  { attempts = 12, renameFile = rename }: { attempts?: number; renameFile?: (from: string, to: string) => Promise<void> } = {},
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await renameFile(from, to);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= attempts || !TRANSIENT_RENAME_ERRORS.has(code)) throw e;
+      await new Promise((r) => setTimeout(r, Math.min(20 * attempt, 300)));
+    }
+  }
+}
+
 /** Write UTF-8 (no BOM) text atomically: temp file in the same folder, then rename over the target. */
 export async function writeTextAtomic(file: string, text: string): Promise<void> {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, text, { encoding: 'utf8', flag: 'wx' });
-    await rename(tmp, file);
+    await renameWithRetry(tmp, file);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;

@@ -104,6 +104,6 @@ export const useShellStyles = makeStyles({
   statusItem: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalXS },
   ok: { color: tokens.colorPaletteGreenForeground1 },
   bad: { color: tokens.colorPaletteRedForeground1 },
-  toast: { position: 'fixed', top: '52px', left: '50%', transform: 'translateX(-50%)', width: 'min(720px, 90vw)', zIndex: 10 },
+  toast: { gridArea: 'main', alignSelf: 'start', justifySelf: 'center', width: 'min(720px, calc(100% - 24px))', marginTop: tokens.spacingVerticalS, zIndex: 10, minWidth: 0 },
   mono: { fontFamily: tokens.fontFamilyMonospace },
 });
