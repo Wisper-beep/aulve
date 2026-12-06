@@ -49,3 +49,8 @@ export function pythonInstallDir(): string {
 export function settingsFile(): string {
   return join(app.getPath('userData'), 'settings.json');
 }
+
+/** The MCP token, kept apart from settings.json (which the window reads). */
+export function mcpTokenFile(): string {
+  return join(app.getPath('userData'), 'mcp-token');
+}

@@ -146,6 +146,8 @@ export interface GuidanceOptions {
   projectDir: string;
   /** Brief path relative to the project folder, with forward slashes. */
   briefPath: string;
+  /** Set while the app's MCP server is running: mention its tools. */
+  mcpUrl?: string;
 }
 
 /**
@@ -168,6 +170,7 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
       '- 媒体文件路径在 aulve.json 的 media 列表里。',
       '- 标注在 annotations/<媒体id>.annotations.json，按 id 查找；geometry 是相对画面的 0–1 坐标，原点在左上角。',
       '- keep 里的标注是不能动的部分；focus 是用户关心的方面，avoid 是明确不要的方面；intent 是用户的原话。',
+      ...(o.mcpUrl ? [`- Aulve 的 MCP 服务正在运行（${o.mcpUrl}）。如果已连接，可以用 aulve_get_brief 读取需求包（附带引用的标注），用 aulve_get_selection 读取界面上当前的选区。`] : []),
       '',
       '动手之前，请先用几句话复述你的理解：要改什么、保留什么、还有哪些不确定。等我确认后再修改。',
     ].join('\n');
@@ -183,6 +186,7 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
     '- Media file paths are in the media list of aulve.json.',
     '- Annotations are in annotations/<media-id>.annotations.json, looked up by id; geometry is normalized to the picture (0-1, origin top-left).',
     '- Annotations listed in keep must not change; focus is what the person cares about, avoid what they do not want; intent is in their own words.',
+    ...(o.mcpUrl ? [`- The Aulve MCP server is running (${o.mcpUrl}). If you are connected, aulve_get_brief reads the brief with the annotations it refers to, and aulve_get_selection reads what is selected in the app.`] : []),
     '',
     'Before changing anything, restate your understanding in a few sentences: what you will change, what you will keep, and what is unclear. Wait for my confirmation before making changes.',
   ].join('\n');

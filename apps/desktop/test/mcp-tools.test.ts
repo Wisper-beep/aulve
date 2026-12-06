@@ -1,0 +1,174 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { TimelineSpec } from '@aulve/core';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { MediaItem, OpenProject, UiState } from '../src/shared/api.js';
+import { EMPTY_UI } from '../src/main/ui-state.js';
+import { type McpBackend, createAulveMcpServer } from '../src/main/mcp/tools.js';
+import { addAnnotation } from '../src/main/project/annotation-store.js';
+import { createBrief, markBriefSent } from '../src/main/project/brief-store.js';
+import { createProject, writeManifest } from '../src/main/project/project-store.js';
+
+let base: string;
+let project: OpenProject | null;
+let ui: UiState;
+let client: Client;
+const changes: string[] = [];
+const timelines: Record<string, TimelineSpec> = {
+  m1: { kind: 'cfr', fps: [30, 1], frameCount: 90 },
+  m2: { kind: 'cfr', fps: [30000, 1001], frameCount: 1200 },
+};
+const opts = { timeline: async (id: string) => timelines[id] as TimelineSpec };
+
+function backend(): McpBackend {
+  return {
+    appVersion: '0.0.1-test',
+    project: () => project,
+    ui: () => ui,
+    language: () => 'en',
+    timeline: async (_p, id) => {
+      const t = timelines[id];
+      if (!t) throw Object.assign(new Error(`no timeline for ${id}`), { code: 'ENOENT' });
+      return t;
+    },
+    listMedia: async (p) =>
+      p.manifest.media.map((ref): MediaItem => ({ ref, absPath: join(p.dir, ref.path), status: 'ok', summary: { fingerprint: `fp-${ref.id}`, format: 'webm', duration: [3, 1], hasVideo: true, hasAudio: true, width: 320, height: 180, frameCount: 90, nominalFps: [30, 1], vfr: false } })),
+    importMedia: async () => ({ added: [], duplicates: [], failed: [] }),
+    changed: {
+      annotations: (id) => changes.push(`annotations:${id}`),
+      briefs: () => changes.push('briefs'),
+      project: () => changes.push('project'),
+    },
+  };
+}
+
+async function call<T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: Array<{ type: string; text: string }> };
+  if (r.isError) throw new Error(r.content[0]?.text);
+  return JSON.parse(r.content[0]!.text) as T;
+}
+async function callError(name: string, args: Record<string, unknown> = {}): Promise<string> {
+  const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: Array<{ text: string }> };
+  expect(r.isError).toBe(true);
+  return r.content[0]!.text;
+}
+
+beforeEach(async () => {
+  base = await mkdtemp(join(tmpdir(), 'aulve mcp 测试 '));
+  const created = await createProject(join(base, 'p'));
+  const manifest = { ...created.manifest, media: [{ id: 'm1', path: 'media/a.webm' }, { id: 'm2', path: 'media/b.webm' }] };
+  await writeManifest(created.dir, manifest);
+  project = { ...created, manifest };
+  ui = { ...EMPTY_UI };
+  changes.length = 0;
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await createAulveMcpServer(backend()).connect(a);
+  client = new Client({ name: 'test-client', version: '1.0.0' });
+  await client.connect(b);
+});
+
+afterEach(async () => {
+  await client.close();
+  await rm(base, { recursive: true, force: true });
+});
+
+describe('MCP tools', () => {
+  it('lists the tools with instructions for the agent', async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'aulve_add_annotation',
+      'aulve_get_active_brief',
+      'aulve_get_brief',
+      'aulve_get_selection',
+      'aulve_import_media',
+      'aulve_list_annotations',
+      'aulve_list_briefs',
+      'aulve_list_media',
+      'aulve_project_info',
+      'aulve_resolve_address',
+      'aulve_update_brief_status',
+    ]);
+    expect(tools.find((t) => t.name === 'aulve_list_media')?.annotations?.readOnlyHint).toBe(true);
+    expect(client.getInstructions()).toContain('keep');
+  });
+
+  it('describes the project, its media and frame addresses', async () => {
+    const info = await call<{ dir: string; media_count: number; frame_addresses: string[]; manifest: { name: string } }>('aulve_project_info');
+    expect(info).toMatchObject({ dir: project!.dir, media_count: 2, manifest: { name: 'p' } });
+    expect(info.frame_addresses.join(' ')).toContain('#250');
+    const { media } = await call<{ media: Array<Record<string, unknown>> }>('aulve_list_media');
+    expect(media[0]).toMatchObject({ id: 'm1', fps: '30/1', frame_count: 90, duration_s: 3, has_audio: true });
+  });
+
+  it('reports what is selected in the app, in frames and seconds', async () => {
+    expect(await call('aulve_get_selection')).toMatchObject({ media: null, current: null, selection: null });
+    const a = await addAnnotation(project!, { media: 'm1', kind: 'point', at: '1s', geometry: { x: 0.5, y: 0.5 } }, opts);
+    ui = { ...ui, mediaId: 'm1', frame: 45, selection: { start: 30, end: 59 }, selectedAnnotation: a.id, panel: 'media' };
+    const sel = await call('aulve_get_selection');
+    expect(sel).toMatchObject({
+      media: { id: 'm1' },
+      current: { address: 'm1@01s15f', frame: 45, time: 1.5 },
+      selection: { range: 'm1@01s00f..01s29f', frames: [30, 59], time: [1, 2] },
+      selected_annotation: { id: 'a-0001', frames: [30, 30] },
+    });
+  });
+
+  it('resolves frame addresses on the open media or a prefixed one', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    expect(await call('aulve_resolve_address', { address: '00s48f' })).toMatchObject({ canonical: 'm1@01s18f', frames: [48, 48], kind: 'point' });
+    const r = await call<{ canonical: string; frames: number[]; time: number[] }>('aulve_resolve_address', { address: 'm2@07s30f..<10s' });
+    expect(r.canonical).toBe('m2@08s00f..09s29f');
+    expect(r.frames).toEqual([240, 299]);
+    expect(await callError('aulve_resolve_address', { address: '10s' })).toMatch(/^E_OUT_OF_RANGE/);
+    ui = { ...EMPTY_UI };
+    expect(await callError('aulve_resolve_address', { address: '1s' })).toMatch(/^E_NO_MEDIA/);
+  });
+
+  it('adds annotations as the agent and lists them with their span', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    const { annotation } = await call<{ annotation: Record<string, unknown> }>('aulve_add_annotation', { kind: 'region', at: '1s..<2s', text: '推镜头从这里开始', geometry: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, tags: ['camera'] });
+    expect(annotation).toMatchObject({ id: 'a-0001', media: 'm1', created_by: 'agent', at: '01s00f..01s29f', frames: [30, 59], time: [1, 2] });
+    expect(changes).toEqual(['annotations:m1']);
+    expect(await callError('aulve_add_annotation', { kind: 'region', at: '1s' })).toMatch(/geometry/);
+    expect(await callError('aulve_add_annotation', { media: 'm9', kind: 'comment', at: '1s' })).toMatch(/^E_UNKNOWN_MEDIA/);
+    const { annotations } = await call<{ annotations: unknown[] }>('aulve_list_annotations', { media: 'm1' });
+    expect(annotations).toHaveLength(1);
+  });
+
+  it('reads briefs with their annotations, picks the active one and updates status', async () => {
+    expect(await call('aulve_get_active_brief')).toMatchObject({ brief: null });
+    await addAnnotation(project!, { media: 'm1', kind: 'range', at: '1s..2s', mark: 'keep' }, opts);
+    await addAnnotation(project!, { media: 'm1', kind: 'comment', at: '1s05f', text: '慢一点' }, opts);
+    const b1 = await createBrief(project!, { title: '第一个', goal: 'fix', sources: [{ media: 'm1', range: '1s..2s' }], annotations: ['a-0002'], keep: ['a-0001'] }, opts);
+    const b2 = await createBrief(project!, { title: '第二个', goal: 'analyze' }, opts);
+    await markBriefSent(project!, b1.id, opts);
+
+    const latest = await call<{ chosen_by: string; brief: { id: string }; annotations: Array<{ id: string; frames: number[] }>; guidance: string }>('aulve_get_active_brief');
+    expect(latest.chosen_by).toBe('most recently sent');
+    expect(latest.brief.id).toBe('b-0001');
+    expect(latest.annotations.map((a) => [a.id, a.frames])).toEqual([
+      ['a-0001', [30, 60]],
+      ['a-0002', [35, 35]],
+    ]);
+    expect(latest.guidance).toContain('b-0001');
+
+    ui = { ...ui, activeBrief: b2.id };
+    expect(await call('aulve_get_active_brief')).toMatchObject({ chosen_by: 'open in the app', brief: { id: 'b-0002' } });
+    const { briefs } = await call<{ briefs: Array<{ id: string; status: string }> }>('aulve_list_briefs');
+    expect(briefs.map((x) => `${x.id}:${x.status}`)).toEqual(['b-0001:sent', 'b-0002:draft']);
+
+    expect(await call('aulve_update_brief_status', { id: 'b-0001', status: 'done' })).toMatchObject({ brief: { status: 'done' } });
+    expect(changes).toContain('briefs');
+    expect(await callError('aulve_update_brief_status', { id: 'b-0001', status: 'confirmed' })).toMatch(/invalid|Invalid/);
+    expect(await callError('aulve_get_brief', { id: 'b-0042' })).toMatch(/^E_UNKNOWN_BRIEF/);
+  });
+
+  it('says when no project is open', async () => {
+    project = null;
+    expect(await callError('aulve_project_info')).toMatch(/^E_NO_PROJECT/);
+    expect(await call('aulve_get_selection')).toMatchObject({ project: null, media: null });
+  });
+});

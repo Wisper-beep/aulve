@@ -6,6 +6,8 @@ import type { Language, Settings, SettingsPatch } from '../shared/api.js';
 import { toJsonText, writeTextAtomic } from './project/project-store.js';
 
 const MAX_RECENT = 10;
+/** Default port of the local MCP server; unassigned by IANA. */
+export const DEFAULT_MCP_PORT = 47821;
 
 const SettingsSchema = z.object({
   language: z.enum(['zh-CN', 'en']).catch('en'),
@@ -17,6 +19,12 @@ const SettingsSchema = z.object({
       defaultIndex: z.string().optional().catch(undefined),
     })
     .catch({}),
+  mcp: z
+    .object({
+      enabled: z.boolean().catch(true),
+      port: z.number().int().min(1024).max(65535).catch(DEFAULT_MCP_PORT),
+    })
+    .catch({ enabled: true, port: DEFAULT_MCP_PORT }),
 });
 
 export function defaultLanguage(locale: string): Language {
@@ -34,11 +42,11 @@ export class SettingsStore {
   }
 
   static async load(file: string, locale: string): Promise<SettingsStore> {
-    const defaults: Settings = { language: defaultLanguage(locale), theme: 'dark', recentProjects: [], engine: {} };
+    const defaults: Settings = { language: defaultLanguage(locale), theme: 'dark', recentProjects: [], engine: {}, mcp: { enabled: true, port: DEFAULT_MCP_PORT } };
     let loaded = defaults;
     try {
       const raw: unknown = JSON.parse(await readFile(file, 'utf8'));
-      const parsed = SettingsSchema.safeParse({ ...defaults, ...(raw as object) });
+      const parsed = SettingsSchema.safeParse({ ...defaults, ...(raw as object), mcp: { ...defaults.mcp, ...((raw as { mcp?: object }).mcp ?? {}) } });
       if (parsed.success) loaded = stripUndefined(parsed.data);
     } catch {
       // first run or unreadable file: keep defaults
@@ -51,10 +59,11 @@ export class SettingsStore {
   }
 
   async update(patch: SettingsPatch): Promise<Settings> {
-    const next: Settings = { ...this.settings, engine: { ...this.settings.engine } };
+    const next: Settings = { ...this.settings, engine: { ...this.settings.engine }, mcp: { ...this.settings.mcp } };
     if (patch.language) next.language = patch.language;
     if (patch.theme) next.theme = patch.theme;
     if (patch.engine) next.engine = stripUndefined({ ...next.engine, ...patch.engine });
+    if (patch.mcp) next.mcp = SettingsSchema.shape.mcp.parse({ ...next.mcp, ...patch.mcp });
     return this.replace(next);
   }
 

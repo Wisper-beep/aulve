@@ -1,8 +1,13 @@
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, isAulveError } from '@aulve/core';
-import { type Annotation, type AppInfo, IPC, type ImportMode, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
+import { type Annotation, type AppInfo, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
+export { EMPTY_UI } from './ui-state.js';
 import type { EngineManager } from './engine/manager.js';
+import type { McpManager } from './mcp/manager.js';
+import type { McpBackend } from './mcp/tools.js';
+import { type ProjectWatcher, watchProject } from './project/watcher.js';
+import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, updateBrief } from './project/brief-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
@@ -14,6 +19,41 @@ export interface AppContext {
   engine: EngineManager;
   window: () => BrowserWindow | undefined;
   currentProject: OpenProject | null;
+  /** What the window shows, as it last reported (for aulve_get_selection). */
+  ui: UiState;
+  mcp: McpManager | null;
+  watcher: ProjectWatcher | null;
+}
+
+/** Switch the open project: watch its folders for changes made outside the app. */
+export function setCurrentProject(ctx: AppContext, project: OpenProject | null): void {
+  ctx.watcher?.close();
+  ctx.watcher = null;
+  ctx.currentProject = project;
+  ctx.ui = { ...EMPTY_UI };
+  if (!project) return;
+  ctx.watcher = watchProject(project.dir, {
+    annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
+    briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
+  });
+}
+
+/** App state and actions for the MCP tools. */
+export function mcpBackend(ctx: AppContext): McpBackend {
+  return {
+    appVersion: app.getVersion(),
+    project: () => ctx.currentProject,
+    ui: () => ctx.ui,
+    language: () => ctx.settings.get().language,
+    timeline: async (project, mediaId) => (await loadTimeline(project, mediaId)).timeline,
+    listMedia: (project) => listMedia(project),
+    importMedia: (project, paths, mode) => importMedia(project, paths, mode, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
+    changed: {
+      annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
+      briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
+      project: () => notifyProjectChanged(ctx),
+    },
+  };
 }
 
 async function asResult<T>(work: () => Promise<T>): Promise<Result<T>> {
@@ -46,7 +86,7 @@ function requireProject(ctx: AppContext): OpenProject {
 export async function openAndRemember(ctx: AppContext, dir: string): Promise<Result<OpenProject>> {
   const result = await asResult(() => openProject(dir));
   if (result.ok) {
-    ctx.currentProject = result.value;
+    setCurrentProject(ctx, result.value);
     await ctx.settings.addRecent(result.value.dir);
   }
   return result;
@@ -55,7 +95,7 @@ export async function openAndRemember(ctx: AppContext, dir: string): Promise<Res
 export async function createAndRemember(ctx: AppContext, dir: string): Promise<Result<OpenProject>> {
   const result = await asResult(() => createProject(dir, { appVersion: app.getVersion() }));
   if (result.ok) {
-    ctx.currentProject = result.value;
+    setCurrentProject(ctx, result.value);
     await ctx.settings.addRecent(result.value.dir);
   }
   return result;
@@ -74,7 +114,33 @@ export function registerIpc(ctx: AppContext): void {
   }));
 
   ipcMain.handle(IPC.settingsGet, () => ctx.settings.get());
-  ipcMain.handle(IPC.settingsUpdate, (_e, patch: SettingsPatch) => ctx.settings.update(patch));
+  ipcMain.handle(IPC.settingsUpdate, async (_e, patch: SettingsPatch) => {
+    const next = await ctx.settings.update(patch);
+    if (patch?.mcp) await ctx.mcp?.apply(next.mcp); // e.g. a new port restarts the server
+    return next;
+  });
+
+  // The window mirrors what it shows; MCP tools read it.
+  ipcMain.on(IPC.uiReport, (_e, state: unknown) => {
+    ctx.ui = sanitizeUiState(state);
+  });
+
+  // MCP server: state, on/off, setup text (the token goes to the clipboard only), new token.
+  ipcMain.handle(IPC.mcpState, () => ctx.mcp?.getState());
+  ipcMain.handle(IPC.mcpSetEnabled, async (_e, enabled: boolean) => {
+    const next = await ctx.settings.update({ mcp: { enabled: enabled === true } });
+    return ctx.mcp?.apply(next.mcp);
+  });
+  ipcMain.handle(IPC.mcpCopySetup, (_e, kind: McpSetupKind) =>
+    asResult(async () => {
+      if (!ctx.mcp) throw new AulveError('E_MCP_NOT_RUNNING', 'The MCP server is not running');
+      const s = ctx.mcp.setup(kind === 'json' ? 'json' : 'claude-code');
+      clipboard.writeText(s.text);
+      return { masked: s.masked };
+    }),
+  );
+  ipcMain.handle(IPC.mcpRegenerateToken, () => ctx.mcp?.regenerateToken());
+  ctx.mcp?.onState((state) => ctx.window()?.webContents.send(IPC.mcpStateEvent, state));
 
   ipcMain.handle(IPC.projectCreateInteractive, async () => {
     const win = ctx.window();
@@ -173,7 +239,8 @@ export function registerIpc(ctx: AppContext): void {
     const result = await asResult(async () => {
       const p = requireProject(ctx);
       const brief = await markBriefSent(p, String(id), annotationOptions(p));
-      const guidance = briefGuidance(brief, { language: ctx.settings.get().language, projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
+      const mcpUrl = ctx.mcp?.url();
+      const guidance = briefGuidance(brief, { language: ctx.settings.get().language, projectDir: p.dir, briefPath: briefRelativePath(brief.id), ...(mcpUrl && { mcpUrl }) });
       clipboard.writeText(guidance);
       return { brief, guidance, path: briefPath(p.dir, brief.id) };
     });

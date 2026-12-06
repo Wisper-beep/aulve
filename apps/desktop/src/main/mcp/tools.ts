@@ -1,0 +1,412 @@
+/**
+ * The Aulve MCP tools (docs/01-DESIGN.md section 8.3), M1 subset: project,
+ * media, selection, frame addresses, annotations and briefs. The interpretation
+ * tools come with step 7. Plain Node: app state comes from the backend, so the
+ * tools are tested without Electron.
+ */
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ANNOTATION_MARKS,
+  type Annotation,
+  AulveError,
+  type Brief,
+  FOCUS_TAGS,
+  type Timeline,
+  type TimelineSpec,
+  briefGuidance,
+  createTimeline,
+  formatFrame,
+  formatResolved,
+  frameEndSeconds,
+  frameSeconds,
+  isAulveError,
+  resolveAddress,
+  resolveAnnotationAt,
+} from '@aulve/core';
+import { z } from 'zod';
+import type { ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
+import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
+import { briefPath, briefRelativePath, getBrief, listBriefs, updateBrief } from '../project/brief-store.js';
+
+/** What the tools need from the app. */
+export interface McpBackend {
+  appVersion: string;
+  project(): OpenProject | null;
+  ui(): UiState;
+  language(): Language;
+  timeline(project: OpenProject, mediaId: string): Promise<TimelineSpec>;
+  listMedia(project: OpenProject): Promise<MediaItem[]>;
+  importMedia(project: OpenProject, paths: string[], mode: ImportMode): Promise<ImportReport>;
+  /** Tell the window that files changed (the file watcher also notices, but later). */
+  changed: { annotations(mediaId: string): void; briefs(): void; project(): void };
+}
+
+export const SERVER_INSTRUCTIONS = [
+  'Aulve is a desktop workbench where a person marks up video: timeline selections, annotations drawn on frames, focus tags, keep/change marks. They pack this into briefs for you.',
+  'Start with aulve_get_active_brief (the brief the person is looking at, or the latest one sent) or aulve_get_selection (what is selected in the app right now).',
+  'Times are Aulve frame addresses; aulve_project_info explains them and aulve_resolve_address converts one to frames and seconds.',
+  'Annotations listed in a brief\'s "keep" must not change. Before acting on a brief, restate your understanding in a few sentences and wait for the person to confirm.',
+].join(' ');
+
+const FRAME_ADDRESSES = [
+  '`08s10f`: the 10th frame after the first frame at or after 8 s (canonical form; minutes and hours as `02m00s24f`).',
+  '`#250`: frame 250, counted from 0. `-1f`: the last frame.',
+  '`8.33s`, `500ms`: the frame nearest to that time (`33s` and `33.0s` can differ by a frame at 29.97 fps).',
+  '`A..B`: a range with both ends; `A..<B` leaves B out. `A..B:2f` samples every 2nd frame.',
+  '`m1@...`: an address on media m1. Seconds are real time from the first frame, not SMPTE timecode.',
+];
+
+const LAYOUT = {
+  'aulve.json': 'project manifest; media[] maps media ids (m1, m2, ...) to files',
+  'media/': 'media copied into the project (linked media stay where they are)',
+  'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
+  'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1)',
+  'interpretations/': 'agent interpretations of briefs (coming next)',
+  'analysis/': 'analysis results (rebuildable)',
+  '.aulve/': 'app cache; do not edit',
+};
+
+const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
+
+/** Frames (inclusive) and seconds (end exclusive) of a frame span. */
+function span(tl: Timeline, start: number, end: number) {
+  return { frames: [start, end] as [number, number], time: [r6(frameSeconds(tl, start)), r6(frameEndSeconds(tl, end))] as [number, number] };
+}
+
+function textResult(value: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+}
+
+function errorResult(e: unknown): CallToolResult {
+  const err = e as NodeJS.ErrnoException;
+  const info = isAulveError(e) ? e.toJSON() : { code: err.code ? `E_FS_${err.code}` : 'E_UNEXPECTED', message: err.message ?? String(e) };
+  const hint = 'hint' in info ? info.hint : undefined;
+  return { isError: true, content: [{ type: 'text', text: hint ? `${info.code}: ${info.message}\n${hint}` : `${info.code}: ${info.message}` }] };
+}
+
+const run = async (work: () => Promise<unknown>): Promise<CallToolResult> => {
+  try {
+    return textResult(await work());
+  } catch (e) {
+    return errorResult(e);
+  }
+};
+
+const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+
+export function createAulveMcpServer(b: McpBackend): McpServer {
+  const server = new McpServer({ name: 'aulve', version: b.appVersion }, { instructions: SERVER_INSTRUCTIONS });
+
+  const requireProject = (): OpenProject => {
+    const p = b.project();
+    if (!p) throw new AulveError('E_NO_PROJECT', 'No project is open in Aulve', 'Ask the person to open a project in the app.');
+    return p;
+  };
+  const requireMedia = (p: OpenProject, media: string | undefined): string => {
+    const id = media ?? b.ui().mediaId ?? undefined;
+    if (!id) throw new AulveError('E_NO_MEDIA', 'No media was given and none is open in the app', 'Pass a media id such as "m1"; aulve_list_media lists them.');
+    if (!p.manifest.media.some((m) => m.id === id)) throw new AulveError('E_UNKNOWN_MEDIA', `No media "${id}" in this project`, 'aulve_list_media lists the media ids.');
+    return id;
+  };
+  const timelines = new Map<string, Promise<Timeline>>();
+  const timelineOf = (p: OpenProject, mediaId: string): Promise<Timeline> => {
+    let t = timelines.get(mediaId);
+    if (!t) {
+      t = b.timeline(p, mediaId).then(createTimeline);
+      timelines.set(mediaId, t);
+      t.catch(() => timelines.delete(mediaId));
+    }
+    return t;
+  };
+  const storeOptions = (p: OpenProject) => ({ timeline: (id: string) => b.timeline(p, id) });
+  /** An annotation with the frames and seconds its `at` covers. */
+  const withSpan = async (p: OpenProject, a: Annotation) => {
+    try {
+      const tl = await timelineOf(p, a.media);
+      const r = resolveAnnotationAt(a.at, a.media, tl);
+      return { ...a, ...span(tl, r.start, r.end) };
+    } catch (e) {
+      return { ...a, unresolved: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
+    }
+  };
+  const briefDetail = async (p: OpenProject, brief: Brief) => {
+    const ids = new Set([...brief.annotations, ...brief.keep]);
+    const annotations = await Promise.all((await listAnnotations(p)).filter((a) => ids.has(a.id)).map((a) => withSpan(p, a)));
+    const guidance = briefGuidance(brief, { language: b.language(), projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
+    return { brief, path: briefPath(p.dir, brief.id), annotations, guidance };
+  };
+
+  server.registerTool(
+    'aulve_project_info',
+    {
+      title: 'Project info',
+      description: 'The project open in Aulve: folder, manifest, file layout, brief counts, and how to read frame addresses.',
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const p = requireProject();
+        const { media, ...manifest } = p.manifest;
+        const { briefs } = await listBriefs(p);
+        const byStatus: Record<string, number> = {};
+        for (const br of briefs) byStatus[br.status] = (byStatus[br.status] ?? 0) + 1;
+        return { dir: p.dir, manifest, media_count: media.length, briefs: { total: briefs.length, by_status: byStatus }, layout: LAYOUT, frame_addresses: FRAME_ADDRESSES, aulve_version: b.appVersion };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_list_media',
+    {
+      title: 'List media',
+      description: 'Media of the project with ids (m1, m2, ...), absolute paths, size, frame rate, frame count and duration.',
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const p = requireProject();
+        const items = await b.listMedia(p);
+        return {
+          media: items.map((m) => {
+            const s = m.summary;
+            return {
+              id: m.ref.id,
+              path: m.absPath,
+              stored_as: m.ref.path,
+              status: m.status,
+              ...(s && {
+                width: s.width,
+                height: s.height,
+                fps: s.nominalFps ? `${s.nominalFps[0]}/${s.nominalFps[1]}` : null,
+                variable_frame_rate: s.vfr ?? false,
+                frame_count: s.frameCount,
+                duration_s: s.duration ? r6(s.duration[0] / s.duration[1]) : null,
+                has_audio: s.hasAudio,
+                codec: s.codec,
+                fingerprint: s.fingerprint,
+              }),
+            };
+          }),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_import_media',
+    {
+      title: 'Import media',
+      description: 'Add video or audio files to the project. "link" keeps them where they are; "copy" copies them into media/. Files already in the project are reported as duplicates.',
+      inputSchema: {
+        paths: z.array(z.string().min(1)).min(1).max(50).describe('Absolute file paths'),
+        mode: z.enum(['link', 'copy']).default('link'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ paths, mode }) =>
+      run(async () => {
+        const p = requireProject();
+        const report = await b.importMedia(p, paths, mode);
+        if (report.added.length > 0) b.changed.project();
+        return {
+          added: report.added.map((m) => ({ id: m.ref.id, path: m.absPath })),
+          duplicates: report.duplicates,
+          failed: report.failed,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_get_selection',
+    {
+      title: 'Get selection',
+      description: 'What the person has selected in the app right now: the media on screen, the current frame, the timeline selection, the selected annotation and the open brief.',
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const p = b.project();
+        const ui = b.ui();
+        const base = { project: p?.dir ?? null, panel: ui.panel, playing: ui.playing, active_brief: ui.activeBrief };
+        if (!p || !ui.mediaId || !p.manifest.media.some((m) => m.id === ui.mediaId)) {
+          return { ...base, media: null, current: null, selection: null, selected_annotation: null };
+        }
+        const id = ui.mediaId;
+        const tl = await timelineOf(p, id);
+        const clamp = (i: number) => Math.min(Math.max(i, 0), tl.count - 1);
+        const frame = ui.frame === null ? null : clamp(ui.frame);
+        const sel = ui.selection ? { start: clamp(ui.selection.start), end: clamp(ui.selection.end) } : null;
+        let selected: unknown = null;
+        if (ui.selectedAnnotation) {
+          const a = (await listAnnotations(p, id)).find((x) => x.id === ui.selectedAnnotation);
+          if (a) selected = await withSpan(p, a);
+        }
+        return {
+          ...base,
+          media: { id, path: p.manifest.media.find((m) => m.id === id)?.path },
+          current: frame === null ? null : { address: `${id}@${formatFrame(tl, frame)}`, frame, time: r6(frameSeconds(tl, frame)) },
+          selection: sel
+            ? { range: `${id}@${formatFrame(tl, sel.start)}${sel.end > sel.start ? `..${formatFrame(tl, sel.end)}` : ''}`, ...span(tl, sel.start, sel.end) }
+            : null,
+          selected_annotation: selected,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_resolve_address',
+    {
+      title: 'Resolve frame address',
+      description: 'Convert a frame address (08s10f, #250, 8.33s, 2s..4s, m1@...) to its canonical form, frame numbers and seconds.',
+      inputSchema: {
+        address: z.string().min(1).describe('A frame address, optionally with a media prefix such as m1@'),
+        media: z.string().optional().describe('Media id when the address has no prefix; defaults to the media open in the app'),
+      },
+      annotations: READ,
+    },
+    ({ address, media }) =>
+      run(async () => {
+        const p = requireProject();
+        const prefix = /^([A-Za-z]\w*)@/.exec(address.trim())?.[1];
+        const id = requireMedia(p, prefix ?? media);
+        const tl = await timelineOf(p, id);
+        const r = resolveAddress(address, { media: { timeline: tl }, mediaById: { [id]: { timeline: tl } } });
+        return {
+          canonical: `${id}@${formatResolved({ ...r, mediaId: undefined })}`,
+          media: id,
+          kind: r.kind,
+          ...span(tl, r.start, r.end),
+          frame_count: r.end - r.start + 1,
+          ...(r.frames && { sampled_frames: r.frames }),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_list_annotations',
+    {
+      title: 'List annotations',
+      description: 'Annotations of one media (or of all media), each with the frames and seconds it covers. geometry is normalized to the picture (0-1, origin top-left).',
+      inputSchema: { media: z.string().optional().describe('Media id; omit for every media') },
+      annotations: READ,
+    },
+    ({ media }) =>
+      run(async () => {
+        const p = requireProject();
+        if (media) requireMedia(p, media);
+        const list = await listAnnotations(p, media);
+        return { annotations: await Promise.all(list.map((a) => withSpan(p, a))) };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_add_annotation',
+    {
+      title: 'Add annotation',
+      description: [
+        'Add an annotation that the person sees on the timeline and the picture (marked as written by an agent).',
+        'kind: range (time span only), comment (a note at a time), region {x,y,w,h}, point {x,y}, path (arrow, points [[x,y],...] pointing at the last point), stroke (freehand points).',
+        'Coordinates are 0-1 relative to the picture, origin top-left.',
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        kind: z.enum(['range', 'comment', 'region', 'point', 'path', 'stroke']),
+        at: z.string().min(1).describe('Frame address or range, e.g. 01s05f or 01s00f..02s00f'),
+        text: z.string().max(20000).optional(),
+        mark: z.enum(ANNOTATION_MARKS).optional().describe('keep: must not change; change: should change'),
+        tags: z.array(z.string()).max(32).optional().describe(`Focus tags: ${FOCUS_TAGS.join(', ')}`),
+        geometry: z
+          .object({
+            x: z.number().optional(),
+            y: z.number().optional(),
+            w: z.number().optional(),
+            h: z.number().optional(),
+            points: z.array(z.tuple([z.number(), z.number()])).optional(),
+          })
+          .optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (input) =>
+      run(async () => {
+        const p = requireProject();
+        const media = requireMedia(p, input.media);
+        const created = await addAnnotation(p, { ...input, media, created_by: 'agent' }, storeOptions(p));
+        b.changed.annotations(media);
+        return { annotation: await withSpan(p, created) };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_list_briefs',
+    {
+      title: 'List briefs',
+      description: 'Briefs of the project with id, title, goal, status and sources. Unreadable brief files are listed under problems.',
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const p = requireProject();
+        const { briefs, problems } = await listBriefs(p);
+        return {
+          briefs: briefs.map((x) => ({ id: x.id, title: x.title, goal: x.goal, status: x.status, sources: x.sources.map((s) => `${s.media}@${s.range}`), created_at: x.created_at, sent_at: x.sent_at, path: briefPath(p.dir, x.id) })),
+          problems,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_get_brief',
+    {
+      title: 'Get brief',
+      description: 'One brief with the annotations it refers to (with frames and seconds) and a short guide to reading it.',
+      inputSchema: { id: z.string().describe('Brief id, e.g. b-0001') },
+      annotations: READ,
+    },
+    ({ id }) =>
+      run(async () => {
+        const p = requireProject();
+        return briefDetail(p, await getBrief(p, id));
+      }),
+  );
+
+  server.registerTool(
+    'aulve_get_active_brief',
+    {
+      title: 'Get active brief',
+      description: 'The brief open in the app; if none is open, the most recently sent brief that is not done. Same shape as aulve_get_brief, plus how it was chosen.',
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const p = requireProject();
+        const { briefs } = await listBriefs(p);
+        const open = briefs.find((x) => x.id === b.ui().activeBrief);
+        if (open) return { chosen_by: 'open in the app', ...(await briefDetail(p, open)) };
+        const latest = briefs
+          .filter((x) => x.sent_at && x.status !== 'done')
+          .sort((x, y) => (x.sent_at ?? '').localeCompare(y.sent_at ?? ''))
+          .at(-1);
+        if (latest) return { chosen_by: 'most recently sent', ...(await briefDetail(p, latest)) };
+        return { brief: null, reason: 'No brief is open in the app and none has been sent. Ask the person to press "Send to agent" (Ctrl+Enter) in Aulve.' };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_update_brief_status',
+    {
+      title: 'Update brief status',
+      description: 'Mark a brief done when the work is finished, or back to sent. "confirmed" is set by the person in the app, "interpreted" by the interpretation tools.',
+      inputSchema: { id: z.string(), status: z.enum(['sent', 'done']) },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ id, status }) =>
+      run(async () => {
+        const p = requireProject();
+        const updated = await updateBrief(p, id, { status }, storeOptions(p));
+        b.changed.briefs();
+        return { brief: updated };
+      }),
+  );
+
+  return server;
+}

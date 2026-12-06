@@ -73,6 +73,15 @@ describe('brief guidance', () => {
     const text = briefGuidance(brief, { ...o, language: 'en' });
     expect(text).toContain('Please work on Aulve brief b-0001');
     expect(text).toContain('Wait for my confirmation');
+    expect(text).not.toContain('MCP');
+  });
+
+  it('mentions the MCP tools only while the server runs', () => {
+    const zh = briefGuidance(brief, { ...o, language: 'zh-CN', mcpUrl: 'http://127.0.0.1:47821/mcp' });
+    expect(zh).toContain('http://127.0.0.1:47821/mcp');
+    expect(zh).toContain('aulve_get_brief');
+    const en = briefGuidance(brief, { ...o, language: 'en', mcpUrl: 'http://127.0.0.1:47821/mcp' });
+    expect(en).toContain('aulve_get_selection');
   });
 });
 

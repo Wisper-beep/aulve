@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BrowserWindow, app, shell } from 'electron';
 import { EngineManager } from './engine/manager.js';
-import { type AppContext, createAndRemember, openAndRemember, registerIpc } from './ipc.js';
+import { type AppContext, EMPTY_UI, createAndRemember, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
+import { McpManager } from './mcp/manager.js';
 import { handleMediaProtocol, registerMediaScheme } from './media-protocol.js';
 import { absoluteMediaPath } from './project/media-store.js';
-import { engineDir, engineEnvDir, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
+import { engineDir, engineEnvDir, mcpTokenFile, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
 import { SettingsStore } from './settings.js';
 import windowIcon from '../../resources/icon.png?asset';
 
@@ -78,7 +79,11 @@ async function main(): Promise<void> {
     uvEnv: { UV_PYTHON_INSTALL_MIRROR: engineSettings.pythonInstallMirror, UV_DEFAULT_INDEX: engineSettings.defaultIndex },
   });
 
-  const ctx: AppContext = { settings, engine, window: () => mainWindow, currentProject: null };
+  const ctx: AppContext = { settings, engine, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
+  // AULVE_MCP_PORT overrides the port setting (0 picks a free port: tests, smoke).
+  const portEnv = process.env.AULVE_MCP_PORT;
+  const portOverride = smokeMode ? 0 : portEnv !== undefined && /^\d+$/.test(portEnv) ? Number(portEnv) : undefined;
+  ctx.mcp = new McpManager({ tokenFile: mcpTokenFile(), backend: mcpBackend(ctx), ...(portOverride !== undefined && { portOverride }) });
   registerIpc(ctx);
   handleMediaProtocol((id) => {
     const project = ctx.currentProject;
@@ -108,6 +113,7 @@ async function main(): Promise<void> {
   mainWindow = createWindow(settings.get().theme);
   mainWindow.on('closed', () => (mainWindow = undefined));
   void engine.start();
+  void ctx.mcp.apply(settings.get().mcp);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -121,7 +127,8 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     event.preventDefault();
-    void engine.stop().finally(() => app.quit());
+    ctx.watcher?.close();
+    void Promise.allSettled([engine.stop(), ctx.mcp?.stop()]).finally(() => app.quit());
   });
 
   app.on('window-all-closed', () => {
@@ -146,6 +153,23 @@ function projectFolderArg(args: string[]): string | undefined {
       }
     })
     .at(-1);
+}
+
+async function smokeMcp(ctx: AppContext): Promise<Record<string, unknown>> {
+  const mcp = ctx.mcp!;
+  const state = await mcp.apply({ enabled: true, port: 0 });
+  if (state.phase !== 'listening' || !state.url) throw new Error(`MCP not listening: ${JSON.stringify(state)}`);
+  const token = JSON.parse(mcp.setup('json').text).mcpServers.aulve.headers.Authorization as string;
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'aulve-smoke', version: '0' } } });
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+  const denied = await fetch(state.url, { method: 'POST', headers, body });
+  const allowed = await fetch(state.url, { method: 'POST', headers: { ...headers, Authorization: token }, body });
+  const reply = (await allowed.json()) as { result?: { serverInfo?: { name?: string } } };
+  if (denied.status !== 401 || allowed.status !== 200 || reply.result?.serverInfo?.name !== 'aulve') {
+    throw new Error(`MCP check failed: ${denied.status} / ${allowed.status} ${JSON.stringify(reply)}`);
+  }
+  await mcp.stop();
+  return { url: state.url, unauthorized: denied.status, initialize: allowed.status, server: reply.result.serverInfo.name };
 }
 
 /**
@@ -190,6 +214,9 @@ async function runSmoke(ctx: AppContext): Promise<void> {
       timeline: { kind: 'cfr', fps: [30000, 1001], frameCount: 600 },
     });
     report.frameAddressRoundTrip = resolved;
+
+    // MCP endpoint in the built app: refuses a request without the token, answers initialize with it.
+    report.mcp = await smokeMcp(ctx);
 
     await new Promise((r) => setTimeout(r, 2_000)); // let the renderer paint the ready state
     // Capturing can fail transiently under a virtual display (Chromium "UnknownVizError"); retry a few times.

@@ -24,7 +24,7 @@ describe('settings', () => {
     const file = join(dir, 'settings.json');
     await writeFile(file, JSON.stringify({ theme: 'purple', language: 'zh-CN', recentProjects: 'nope' }));
     const store = await SettingsStore.load(file, 'en-US');
-    expect(store.get()).toEqual({ language: 'zh-CN', theme: 'dark', recentProjects: [], engine: {} });
+    expect(store.get()).toEqual({ language: 'zh-CN', theme: 'dark', recentProjects: [], engine: {}, mcp: { enabled: true, port: 47821 } });
 
     await store.update({ theme: 'light', engine: { defaultIndex: 'https://mirror.example/simple' } });
     await store.addRecent('C:\\a');
@@ -36,7 +36,17 @@ describe('settings', () => {
       theme: 'light',
       recentProjects: ['C:\\a', 'C:\\b'],
       engine: { defaultIndex: 'https://mirror.example/simple' },
+      mcp: { enabled: true, port: 47821 },
     });
     expect(JSON.parse(await readFile(file, 'utf8')).theme).toBe('light');
+  });
+
+  it('keeps valid MCP settings and repairs invalid ones', async () => {
+    const file = join(dir, 'settings.json');
+    await writeFile(file, JSON.stringify({ mcp: { enabled: false, port: 80 } }));
+    const store = await SettingsStore.load(file, 'en-US');
+    expect(store.get().mcp).toEqual({ enabled: false, port: 47821 });
+    await store.update({ mcp: { port: 50123 } });
+    expect((await SettingsStore.load(file, 'en-US')).get().mcp).toEqual({ enabled: false, port: 50123 });
   });
 });

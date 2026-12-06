@@ -45,7 +45,6 @@ export interface Session {
   close(): Promise<void>;
 }
 
-/** Make synthetic clips and a project, start the app on it, wait for the engine and import `clipNames`. */
 /** After a failed test: a screenshot plus what the page shows (notice text, focus), to tell app bugs from test races. */
 export async function captureFailure(page: Page, name: string): Promise<void> {
   const file = join(outDir, `FAILED ${name.replace(/[^w一-鿿-]+/g, '_').slice(0, 80)}.png`);
@@ -56,6 +55,7 @@ export async function captureFailure(page: Page, name: string): Promise<void> {
   console.log(`[e2e] failure state for "${name}": ${JSON.stringify(state)} -> ${file}`);
 }
 
+/** Make synthetic clips and a project, start the app on it, wait for the engine and import `clipNames`. */
 export async function startSession(projectName: string, clipNames: string[]): Promise<Session> {
   const log = (msg: string) => console.log(`[e2e] ${msg}`);
   await mkdir(outDir, { recursive: true });
@@ -69,7 +69,8 @@ export async function startSession(projectName: string, clipNames: string[]): Pr
     executablePath: electronPath as unknown as string,
     // CI runners cannot set up Chromium's SUID sandbox on Linux.
     args: [...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []), mainJs, project.dir],
-    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata') },
+    // A free MCP port per run, so suites never collide with each other or with a running Aulve.
+    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata'), AULVE_MCP_PORT: '0' },
   });
   app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
   const page = await app.firstWindow();

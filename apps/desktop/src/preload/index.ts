@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { type AulveApi, type EngineState, IPC, type LogLine, type OpenProject } from '../shared/api.js';
+import { type AulveApi, type EngineState, IPC, type LogLine, type McpState, type OpenProject } from '../shared/api.js';
 
 const api: AulveApi = {
   app: {
@@ -56,6 +56,20 @@ const api: AulveApi = {
       ipcRenderer.on(IPC.annotationsChangedEvent, handler);
       return () => ipcRenderer.removeListener(IPC.annotationsChangedEvent, handler);
     },
+  },
+  ui: {
+    report: (state) => ipcRenderer.send(IPC.uiReport, state),
+  },
+  mcp: {
+    state: () => ipcRenderer.invoke(IPC.mcpState),
+    onState: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, state: McpState) => listener(state);
+      ipcRenderer.on(IPC.mcpStateEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.mcpStateEvent, handler);
+    },
+    setEnabled: (enabled) => ipcRenderer.invoke(IPC.mcpSetEnabled, enabled),
+    copySetup: (kind) => ipcRenderer.invoke(IPC.mcpCopySetup, kind),
+    regenerateToken: () => ipcRenderer.invoke(IPC.mcpRegenerateToken),
   },
   briefs: {
     list: () => ipcRenderer.invoke(IPC.briefsList),

@@ -35,16 +35,16 @@ import {
   Library20Regular,
   LocalLanguage20Regular,
   Play20Regular,
-  PlugDisconnected16Regular,
   Video20Regular,
   WeatherMoon20Regular,
   WeatherSunny20Regular,
 } from '@fluentui/react-icons';
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Annotation, type AnnotationPatch, type AulveErrorInfo, GEOMETRY_KINDS, type Geometry, type NewAnnotation, applyAnnotationPatch, createTimeline, formatFrame } from '@aulve/core';
-import type { Brief, BriefListing, EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, NewBrief, OpenProject, Result, Selection, Settings } from '../../shared/api';
+import type { Brief, BriefListing, EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, NewBrief, OpenProject, Result, Selection, Settings, UiState } from '../../shared/api';
 import { BriefComposer, type ComposerInit, type SourceOption } from './components/BriefComposer';
 import { BriefView, BriefsPanel } from './components/Briefs';
+import { McpStatus } from './components/McpPanel';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
@@ -203,7 +203,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   useEffect(
     () =>
       api.annotations.onChanged((mediaId) => {
-        if (mediaId === activeIdRef.current) reloadAnnotations(mediaId);
+        const active = activeIdRef.current;
+        if (active && (mediaId === null || mediaId === active)) reloadAnnotations(active);
       }),
     [reloadAnnotations],
   );
@@ -357,6 +358,29 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     setSelectedAnn(a.id);
   };
   const canCompose = Boolean(project && active && frameTimeline);
+
+  // Mirror what is on screen to the main process for MCP (aulve_get_selection), at most every 150 ms.
+  const uiState: UiState = {
+    mediaId: project ? activeId : null,
+    frame: project && activeId ? frame : null,
+    selection: sel ? { start: sel.start, end: sel.end } : null,
+    selectedAnnotation: selectedAnn,
+    activeBrief: activeBriefId,
+    panel,
+    playing,
+  };
+  const uiStateRef = useRef(uiState);
+  uiStateRef.current = uiState;
+  const uiTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const uiKey = JSON.stringify(uiState);
+  useEffect(() => {
+    if (uiTimer.current) return;
+    uiTimer.current = setTimeout(() => {
+      uiTimer.current = null;
+      api.ui.report(uiStateRef.current);
+    }, 150);
+  }, [uiKey]);
+  useEffect(() => () => clearTimeout(uiTimer.current ?? undefined), []);
 
   const selectAnnotation = (item: ResolvedAnnotation) => {
     setSelectedAnn(item.a.id);
@@ -673,10 +697,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
           <footer className={styles.status}>
             <EngineStatus engine={engine} />
-            <span className={styles.statusItem}>
-              <PlugDisconnected16Regular />
-              {t('status.mcp')}
-            </span>
+            <McpStatus />
           </footer>
 
           {/* Notices sit over the preview column only, so they never cover the panels or the inspector. */}

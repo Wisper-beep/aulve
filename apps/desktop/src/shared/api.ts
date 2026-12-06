@@ -35,9 +35,46 @@ export interface Settings {
     /** Passed to uv as UV_DEFAULT_INDEX (a PyPI mirror). */
     defaultIndex?: string;
   };
+  /** The local MCP server (docs/01-DESIGN.md section 8). The token lives in its own file, not here. */
+  mcp: {
+    enabled: boolean;
+    port: number;
+  };
 }
 
-export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme'>> & { engine?: Settings['engine'] };
+export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme'>> & { engine?: Settings['engine']; mcp?: Partial<Settings['mcp']> };
+
+/** What the window shows, mirrored to the main process so agents can ask for it over MCP. */
+export interface UiState {
+  mediaId: string | null;
+  /** Current frame of the active media. */
+  frame: number | null;
+  /** Timeline selection on the active media, both ends included. */
+  selection: { start: number; end: number } | null;
+  selectedAnnotation: string | null;
+  /** The brief open in the briefs panel. */
+  activeBrief: string | null;
+  panel: 'media' | 'briefs' | null;
+  playing: boolean;
+}
+
+export type McpPhase = 'off' | 'starting' | 'listening' | 'error';
+
+export interface McpState {
+  phase: McpPhase;
+  enabled: boolean;
+  /** `http://127.0.0.1:<port>/mcp` while listening. */
+  url?: string;
+  port?: number;
+  error?: AulveErrorInfo;
+  /** The client that last connected (from its initialize request) and when it last called. */
+  client?: { name: string; version?: string; lastCallAt: string };
+  /** Tool calls since the app started. */
+  calls: number;
+}
+
+/** `claude-code`: a `claude mcp add` command; `json`: an `mcpServers` entry for other clients. */
+export type McpSetupKind = 'claude-code' | 'json';
 
 export interface AppInfo {
   version: string;
@@ -184,8 +221,21 @@ export interface AulveApi {
     remove(id: string): Promise<Result<Annotation>>;
     /** Undo a removal: put the annotation back with its id. */
     restore(annotation: Annotation): Promise<Result<Annotation>>;
-    /** Fires with the media id whose annotation file changed. */
-    onChanged(listener: (mediaId: string) => void): () => void;
+    /** Fires with the media id whose annotation file changed; `null` when unknown (reload whatever is shown). */
+    onChanged(listener: (mediaId: string | null) => void): () => void;
+  };
+  ui: {
+    /** Mirror what the window shows to the main process (for aulve_get_selection). */
+    report(state: UiState): void;
+  };
+  mcp: {
+    state(): Promise<McpState>;
+    onState(listener: (state: McpState) => void): () => void;
+    setEnabled(enabled: boolean): Promise<McpState>;
+    /** Copy connection settings (with the token) to the clipboard; returns them with the token masked. */
+    copySetup(kind: McpSetupKind): Promise<Result<{ masked: string }>>;
+    /** New token: connected clients must be set up again. */
+    regenerateToken(): Promise<McpState>;
   };
   briefs: {
     list(): Promise<Result<BriefListing>>;
@@ -229,4 +279,10 @@ export const IPC = {
   briefsUpdate: 'briefs:update',
   briefsSend: 'briefs:send',
   briefsChangedEvent: 'briefs:changed-event',
+  uiReport: 'ui:report',
+  mcpState: 'mcp:state',
+  mcpStateEvent: 'mcp:state-event',
+  mcpSetEnabled: 'mcp:set-enabled',
+  mcpCopySetup: 'mcp:copy-setup',
+  mcpRegenerateToken: 'mcp:regenerate-token',
 } as const;
