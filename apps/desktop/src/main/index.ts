@@ -192,7 +192,18 @@ async function runSmoke(ctx: AppContext): Promise<void> {
     report.frameAddressRoundTrip = resolved;
 
     await new Promise((r) => setTimeout(r, 2_000)); // let the renderer paint the ready state
-    const image = await mainWindow.webContents.capturePage();
+    // Capturing can fail transiently under a virtual display (Chromium "UnknownVizError"); retry a few times.
+    const win = mainWindow;
+    let image: Electron.NativeImage | undefined;
+    for (let attempt = 1; !image; attempt++) {
+      try {
+        image = await win.webContents.capturePage();
+      } catch (e) {
+        report.captureRetries = attempt;
+        if (attempt >= 5) throw e;
+        await new Promise((r) => setTimeout(r, 1_000));
+      }
+    }
     await writeFile(join(outDir, 'smoke.png'), image.toPNG());
     report.ok = true;
     clearTimeout(timer);

@@ -1,8 +1,9 @@
-import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
-import { AulveError, isAulveError } from '@aulve/core';
+import { AulveError, briefGuidance, isAulveError } from '@aulve/core';
 import { type Annotation, type AppInfo, IPC, type ImportMode, type OpenProject, type Result, type SettingsPatch } from '../shared/api.js';
 import type { EngineManager } from './engine/manager.js';
+import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, updateBrief } from './project/brief-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
@@ -148,6 +149,37 @@ export function registerIpc(ctx: AppContext): void {
   ipcMain.handle(IPC.annotationsUpdate, (_e, id: string, patch: unknown) => annotationWrite((p) => updateAnnotation(p, String(id), patch, annotationOptions(p))));
   ipcMain.handle(IPC.annotationsRemove, (_e, id: string) => annotationWrite((p) => removeAnnotation(p, String(id))));
   ipcMain.handle(IPC.annotationsRestore, (_e, annotation: unknown) => annotationWrite((p) => restoreAnnotation(p, annotation)));
+
+  // Briefs. "Send" marks a draft as sent and copies the guidance text for the harness.
+  const briefsChanged = () => ctx.window()?.webContents.send(IPC.briefsChangedEvent);
+  ipcMain.handle(IPC.briefsList, () => asResult(() => listBriefs(requireProject(ctx))));
+  ipcMain.handle(IPC.briefsCreate, async (_e, input: unknown) => {
+    const result = await asResult(() => {
+      const p = requireProject(ctx);
+      return createBrief(p, input, annotationOptions(p));
+    });
+    if (result.ok) briefsChanged();
+    return result;
+  });
+  ipcMain.handle(IPC.briefsUpdate, async (_e, id: string, patch: unknown) => {
+    const result = await asResult(() => {
+      const p = requireProject(ctx);
+      return updateBrief(p, String(id), patch, annotationOptions(p));
+    });
+    if (result.ok) briefsChanged();
+    return result;
+  });
+  ipcMain.handle(IPC.briefsSend, async (_e, id: string) => {
+    const result = await asResult(async () => {
+      const p = requireProject(ctx);
+      const brief = await markBriefSent(p, String(id), annotationOptions(p));
+      const guidance = briefGuidance(brief, { language: ctx.settings.get().language, projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
+      clipboard.writeText(guidance);
+      return { brief, guidance, path: briefPath(p.dir, brief.id) };
+    });
+    if (result.ok) briefsChanged();
+    return result;
+  });
 
   ipcMain.handle(IPC.engineState, () => ctx.engine.getState());
   ipcMain.handle(IPC.engineLogs, () => ctx.engine.getLogs());

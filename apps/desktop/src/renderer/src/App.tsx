@@ -42,7 +42,9 @@ import {
 } from '@fluentui/react-icons';
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Annotation, type AnnotationPatch, type AulveErrorInfo, GEOMETRY_KINDS, type Geometry, type NewAnnotation, applyAnnotationPatch, createTimeline, formatFrame } from '@aulve/core';
-import type { EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, OpenProject, Result, Selection, Settings } from '../../shared/api';
+import type { Brief, BriefListing, EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, NewBrief, OpenProject, Result, Selection, Settings } from '../../shared/api';
+import { BriefComposer, type ComposerInit, type SourceOption } from './components/BriefComposer';
+import { BriefView, BriefsPanel } from './components/Briefs';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
@@ -97,7 +99,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [playing, setPlaying] = useState(false);
   const [peaks, setPeaks] = useState<MediaPeaks | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [panelOpen, setPanelOpen] = useState(true);
+  /** Side panel: media list or briefs list. */
+  const [panel, setPanel] = useState<'media' | 'briefs' | null>('media');
+  const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
+  const [activeBriefId, setActiveBriefId] = useState<string | null>(null);
+  const [composer, setComposer] = useState<{ init: ComposerInit; sources: SourceOption[] } | null>(null);
+  /** Annotations of every media, for the brief view. */
+  const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [selectedAnn, setSelectedAnn] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
@@ -143,6 +151,32 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   }, [project, t]);
 
   const active = media.find((m) => m.ref.id === activeId) ?? null;
+
+  // Briefs of the project, reloaded whenever a brief file changes.
+  const reloadBriefs = useCallback(() => {
+    void api.briefs.list().then((r) => {
+      if (r.ok) setBriefs(r.value);
+      else setNotice(errorNotice(t, r.error));
+    });
+  }, [t]);
+  useEffect(() => {
+    setBriefs({ briefs: [], problems: [] });
+    setActiveBriefId(null);
+    if (project) reloadBriefs();
+  }, [project?.dir, reloadBriefs]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => api.briefs.onChanged(reloadBriefs), [reloadBriefs]);
+  // Files changed outside the app show up when the panel is opened again (file watching comes with MCP).
+  useEffect(() => {
+    if (project && panel === 'briefs') reloadBriefs();
+  }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeBrief = briefs.briefs.find((b) => b.id === activeBriefId) ?? null;
+  // The brief view lists annotations of any media.
+  useEffect(() => {
+    if (!project || panel !== 'briefs') return;
+    const load = () => void api.annotations.list().then((r) => r.ok && setAllAnnotations(r.value));
+    load();
+    return api.annotations.onChanged(load);
+  }, [project?.dir, panel, briefs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Annotations of the active media, reloaded whenever its file changes.
   const reloadAnnotations = useCallback(
@@ -255,6 +289,68 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const removed = r.value;
     setNotice({ intent: 'success', title: t('ann.deleted', { id }), action: { label: t('ann.undo'), run: () => void restoreAnnotation(removed) } });
   };
+  // Briefs: compose from what is on screen, send (copy guidance), mark done.
+  const openComposer = (editing?: Brief) => {
+    const sources: SourceOption[] = [];
+    const original = editing?.sources[0];
+    if (original) sources.push({ key: 'original', media: original.media, range: original.range });
+    if (frameTimeline && activeId) {
+      if (sel) sources.push({ key: 'selection', media: activeId, range: sel.end > sel.start ? `${formatFrame(frameTimeline, sel.start)}..${formatFrame(frameTimeline, sel.end)}` : formatFrame(frameTimeline, sel.start) });
+      sources.push({ key: 'whole', media: activeId, range: `${formatFrame(frameTimeline, 0)}..${formatFrame(frameTimeline, frameTimeline.count - 1)}` });
+    }
+    if (sources.length === 0) return setNotice({ intent: 'warning', title: t('brief.needMedia') });
+    setPlaying(false);
+    setComposer({
+      sources,
+      init: editing
+        ? {
+            id: editing.id,
+            title: editing.title,
+            goal: editing.goal,
+            sourceKey: 'original',
+            intent: editing.intent,
+            focus: editing.focus,
+            avoid: editing.avoid,
+            included: [...editing.annotations, ...editing.keep],
+            acceptance: editing.acceptance.join('\n'),
+          }
+        : { goal: 'replicate', sourceKey: sel ? 'selection' : 'whole', intent: '', focus: null, avoid: [], included: null, acceptance: '' },
+    });
+  };
+  const sendBrief = async (id: string): Promise<boolean> => {
+    const s = await api.briefs.send(id);
+    if (!s.ok) {
+      setNotice(errorNotice(t, s.error));
+      return false;
+    }
+    setNotice({ intent: 'success', title: t('brief.sentTitle', { id }), body: t('brief.sentBody', { path: s.value.path }) });
+    return true;
+  };
+  const submitBrief = async (input: NewBrief, send: boolean, editingId?: string): Promise<boolean> => {
+    const r = editingId ? await api.briefs.update(editingId, input) : await api.briefs.create(input);
+    if (!r.ok) {
+      setNotice(errorNotice(t, r.error));
+      return false;
+    }
+    setComposer(null);
+    setPanel('briefs');
+    setActiveBriefId(r.value.id);
+    if (send) await sendBrief(r.value.id);
+    else setNotice({ intent: 'success', title: t('brief.savedTitle', { id: r.value.id }) });
+    reloadBriefs();
+    return true;
+  };
+  const markBriefDone = async (id: string) => {
+    const r = await api.briefs.update(id, { status: 'done' });
+    if (!r.ok) setNotice(errorNotice(t, r.error));
+    reloadBriefs();
+  };
+  const openAnnotation = (a: Annotation) => {
+    if (a.media !== activeId) setActiveId(a.media);
+    setSelectedAnn(a.id);
+  };
+  const canCompose = Boolean(project && active && frameTimeline);
+
   const selectAnnotation = (item: ResolvedAnnotation) => {
     setSelectedAnn(item.a.id);
     if (item.start >= 0 && (frameRef.current < item.start || frameRef.current > item.end)) {
@@ -263,10 +359,10 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     }
   };
   // The keyboard handler is registered once per media; it reads the latest state and actions here.
-  const uiRef = useRef({ tool, selectedAnn });
-  uiRef.current = { tool, selectedAnn };
-  const actionsRef = useRef({ addRange, addComment, deleteAnnotation });
-  actionsRef.current = { addRange, addComment, deleteAnnotation };
+  const uiRef = useRef({ tool, selectedAnn, composerOpen: composer !== null });
+  uiRef.current = { tool, selectedAnn, composerOpen: composer !== null };
+  const actionsRef = useRef({ addRange, addComment, deleteAnnotation, openComposer });
+  actionsRef.current = { addRange, addComment, deleteAnnotation, openComposer };
 
   // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Home/End,
   // I/O set the selection's in/out points at the current frame. Annotation
@@ -278,6 +374,12 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const mediaId = activeId;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (uiRef.current.composerOpen) return; // the dialog handles its own keys
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        actionsRef.current.openComposer();
+        return;
+      }
       if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
       if (e.key === ' ') {
         if (target instanceof HTMLButtonElement) return; // let the focused button handle Space
@@ -387,11 +489,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 {t('cmd.openProject')}
               </ToolbarButton>
               <ToolbarDivider />
-              <ComingSoon milestone="M1">
-                <ToolbarButton icon={<Bot20Regular />} disabledFocusable>
+              <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
+                <ToolbarButton icon={<Bot20Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && openComposer()} data-testid="cmd-send-to-agent">
                   {t('cmd.sendToAgent')}
                 </ToolbarButton>
-              </ComingSoon>
+              </Tooltip>
               <ComingSoon milestone="M3">
                 <ToolbarButton icon={<Play20Regular />} disabledFocusable>
                   {t('cmd.render')}
@@ -412,24 +514,40 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           <nav className={styles.nav}>
             <Tooltip content={t('nav.media')} relationship="label" positioning="after">
               <Button
-                appearance={panelOpen && project ? 'secondary' : 'subtle'}
+                appearance={panel === 'media' && project ? 'secondary' : 'subtle'}
                 size="large"
                 icon={<Video20Regular />}
                 disabled={!project}
-                aria-pressed={panelOpen}
-                onClick={() => setPanelOpen((o) => !o)}
+                aria-pressed={panel === 'media'}
+                onClick={() => setPanel((p) => (p === 'media' ? null : 'media'))}
+                data-testid="nav-media"
               />
             </Tooltip>
-            <NavItem icon={<DocumentText20Regular />} label="nav.briefs" milestone="M1" />
+            <Tooltip content={t('nav.briefs')} relationship="label" positioning="after">
+              <Button
+                appearance={panel === 'briefs' && project ? 'secondary' : 'subtle'}
+                size="large"
+                icon={<DocumentText20Regular />}
+                disabled={!project}
+                aria-pressed={panel === 'briefs'}
+                onClick={() => setPanel((p) => (p === 'briefs' ? null : 'briefs'))}
+                data-testid="nav-briefs"
+              />
+            </Tooltip>
             <NavItem icon={<Layer20Regular />} label="nav.templates" milestone="M3" />
             <NavItem icon={<Library20Regular />} label="nav.references" milestone="M3" />
             <NavItem icon={<DataHistogram20Regular />} label="nav.analysis" milestone="M2" />
           </nav>
 
-          {project && panelOpen && (
+          {project && panel === 'media' && (
             <div className={styles.panel}>
               <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onDropFiles={(p) => void importDropped(p)} />
               {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
+            </div>
+          )}
+          {project && panel === 'briefs' && (
+            <div className={styles.panel}>
+              <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
             </div>
           )}
 
@@ -518,7 +636,16 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             engine={engine}
             logs={logs}
             top={
-              active && frameTimeline ? (
+              panel === 'briefs' && activeBrief ? (
+                <BriefView
+                  brief={activeBrief}
+                  annotations={allAnnotations}
+                  onEdit={() => openComposer(activeBrief)}
+                  onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
+                  onMarkDone={() => void markBriefDone(activeBrief.id)}
+                  onOpenAnnotation={openAnnotation}
+                />
+              ) : active && frameTimeline ? (
                 <AnnotationPanel
                   mediaId={active.ref.id}
                   items={resolved}
@@ -544,6 +671,15 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             </span>
           </footer>
         </div>
+
+        {composer && (
+          <BriefComposer
+            init={composer.init}
+            sources={composer.sources}
+            onCancel={() => setComposer(null)}
+            onSubmit={(input, send) => submitBrief(input, send, composer.init.id)}
+          />
+        )}
 
         {notice && (
           <div className={styles.toast} data-testid="notice" data-intent={notice.intent}>

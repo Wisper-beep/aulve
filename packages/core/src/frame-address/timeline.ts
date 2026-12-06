@@ -163,6 +163,12 @@ export function frameSeconds(timeline: Timeline, i: number): number {
   return Number(t.n) / Number(t.d);
 }
 
+/** End of frame i's display interval (the next frame's time; the timeline end for the last frame), in float seconds. */
+export function frameEndSeconds(timeline: Timeline, i: number): number {
+  const next = i + 1 < timeline.count ? timeline.timeOf(i + 1) : timeline.end;
+  return Number(next.n) / Number(next.d);
+}
+
 /**
  * Middle of frame i's display interval, in float seconds. Media APIs that return
  * "the frame shown at time t" are queried here, so timestamps rounded by the

@@ -4,7 +4,7 @@
  * one project are serialized and every write is atomic. A file that does not
  * parse is never overwritten: the error names the file so it can be fixed.
  */
-import { readFile, readdir } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   ANNOTATIONS_DIR,
@@ -23,9 +23,9 @@ import {
   newAnnotationsFile,
   resolveAnnotationAt,
 } from '@aulve/core';
-import type { z } from 'zod';
 import type { OpenProject } from '../../shared/api.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
+import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock as withLock } from './store-utils.js';
 
 /** Frame timeline of a media, used to check and canonicalize `at`. */
 export type TimelineLookup = (mediaId: string) => Promise<TimelineSpec>;
@@ -34,51 +34,12 @@ export function annotationsPath(projectDir: string, mediaId: string): string {
   return join(projectDir, ANNOTATIONS_DIR, annotationsFileName(mediaId));
 }
 
-const locks = new Map<string, Promise<unknown>>();
-
-/** Run `work` after every earlier write to the same project has finished. */
-function withLock<T>(projectDir: string, work: () => Promise<T>): Promise<T> {
-  const prev = locks.get(projectDir) ?? Promise.resolve();
-  const next = prev.then(work, work);
-  const settled = next.catch(() => undefined);
-  locks.set(projectDir, settled);
-  void settled.then(() => {
-    if (locks.get(projectDir) === settled) locks.delete(projectDir);
-  });
-  return next;
-}
-
-function describeIssues(error: z.ZodError): string {
-  return error.issues
-    .slice(0, 5)
-    .map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`)
-    .join('; ');
-}
-
-function invalid(code: string, error: z.ZodError, hint?: string): AulveError {
-  return new AulveError(code, describeIssues(error), hint);
-}
-
-async function readFileOrNull(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, 'utf8');
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw e;
-  }
-}
-
 /** The annotations of one media; an empty file object when none exist yet. */
 export async function readAnnotationsFile(projectDir: string, mediaId: string): Promise<AnnotationsFile> {
   const file = annotationsPath(projectDir, mediaId);
   const text = await readFileOrNull(file);
   if (text === null) return newAnnotationsFile(mediaId);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text.replace(/^﻿/, ''));
-  } catch (e) {
-    throw new AulveError('E_BAD_ANNOTATIONS', `${file} is not valid JSON: ${(e as Error).message}`, 'Fix or remove the file; Aulve will not overwrite it.');
-  }
+  const raw = parseJsonText(text, file, 'E_BAD_ANNOTATIONS');
   const parsed = AnnotationsFileSchema.safeParse(raw);
   if (!parsed.success) throw new AulveError('E_BAD_ANNOTATIONS', `${file}: ${describeIssues(parsed.error)}`, 'Fix or remove the file; Aulve will not overwrite it.');
   if (parsed.data.media !== mediaId) {

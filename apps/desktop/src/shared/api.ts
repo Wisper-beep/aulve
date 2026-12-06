@@ -2,9 +2,23 @@
  * Types shared by the main process, the preload bridge and the renderer.
  * Only plain JSON-serializable data crosses the IPC boundary.
  */
-import type { Annotation, AnnotationPatch, AulveErrorInfo, MediaRef, NewAnnotation, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
+import type { Annotation, AnnotationPatch, AulveErrorInfo, Brief, BriefPatch, MediaRef, NewAnnotation, NewBrief, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
 
-export type { Annotation, AnnotationPatch, NewAnnotation };
+export type { Annotation, AnnotationPatch, Brief, BriefPatch, NewAnnotation, NewBrief };
+
+export interface BriefListing {
+  briefs: Brief[];
+  /** Brief files that could not be read; they are left untouched. */
+  problems: Array<{ file: string; message: string }>;
+}
+
+export interface SentBrief {
+  brief: Brief;
+  /** The guidance text that was copied to the clipboard. */
+  guidance: string;
+  /** Absolute path of the brief file. */
+  path: string;
+}
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: AulveErrorInfo };
 
@@ -173,6 +187,14 @@ export interface AulveApi {
     /** Fires with the media id whose annotation file changed. */
     onChanged(listener: (mediaId: string) => void): () => void;
   };
+  briefs: {
+    list(): Promise<Result<BriefListing>>;
+    create(input: NewBrief): Promise<Result<Brief>>;
+    update(id: string, patch: BriefPatch): Promise<Result<Brief>>;
+    /** Hand the brief to an agent: mark it sent and copy the guidance text to the clipboard. */
+    send(id: string): Promise<Result<SentBrief>>;
+    onChanged(listener: () => void): () => void;
+  };
 }
 
 export const IPC = {
@@ -202,4 +224,9 @@ export const IPC = {
   annotationsRemove: 'annotations:remove',
   annotationsRestore: 'annotations:restore',
   annotationsChangedEvent: 'annotations:changed-event',
+  briefsList: 'briefs:list',
+  briefsCreate: 'briefs:create',
+  briefsUpdate: 'briefs:update',
+  briefsSend: 'briefs:send',
+  briefsChangedEvent: 'briefs:changed-event',
 } as const;

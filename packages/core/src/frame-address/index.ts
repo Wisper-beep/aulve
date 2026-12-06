@@ -2,6 +2,7 @@ export * from './address.js';
 export {
   createTimeline,
   frameAtSeconds,
+  frameEndSeconds,
   frameMidSeconds,
   frameSeconds,
   frameShownAt,
