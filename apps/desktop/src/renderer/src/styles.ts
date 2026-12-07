@@ -28,7 +28,7 @@ export const useShellStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground3,
     minWidth: 0,
   },
-  logo: { display: 'block', flexShrink: 0, borderRadius: tokens.borderRadiusMedium },
+  logo: { display: 'block', flexShrink: 0 },
   brand: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase400, marginLeft: tokens.spacingHorizontalXS, marginRight: tokens.spacingHorizontalXS, flexShrink: 0 },
   cmdSlash: { color: tokens.colorNeutralForeground4, flexShrink: 0 },
   projectButton: { maxWidth: '320px', minWidth: 0, fontWeight: tokens.fontWeightRegular },

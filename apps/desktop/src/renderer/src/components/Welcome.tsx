@@ -8,7 +8,7 @@ import { folderName } from './common';
 const useStyles = makeStyles({
   welcome: { width: 'min(760px, 100%)', display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXL, textAlign: 'left', color: tokens.colorNeutralForeground1 },
   hero: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalL },
-  logo: { borderRadius: tokens.borderRadiusXLarge, boxShadow: tokens.shadow16, flexShrink: 0 },
+  logo: { flexShrink: 0, filter: 'drop-shadow(0 6px 18px rgba(108, 72, 234, 0.35))' },
   heroText: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXS },
   tagline: { color: tokens.colorNeutralForeground2 },
   actions: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalM, alignItems: 'center' },
