@@ -122,8 +122,10 @@ describe.skipIf(!canRunE2e)('MCP e2e (needs uv and a build)', () => {
     await page.getByTestId('mcp-copy-claude').click();
     await waitFor('command copied', clipboard, (t) => t.startsWith('claude mcp add --transport http --scope user aulve '));
     expect(await clipboard()).toBe(`claude mcp add --transport http --scope user aulve ${url} --header "Authorization: Bearer ${token}"`);
-    const shown = await page.getByTestId('mcp-dialog').innerText();
-    expect(shown).toContain('Bearer ••••••••');
+    // The clipboard is written by main before the masked copy reaches the window.
+    const shown = await waitFor('masked command shown', () => page.getByTestId('mcp-dialog').innerText(), (t) =>
+      t.includes('Bearer ••••••••'),
+    );
     expect(shown).not.toContain(token);
     await page.mouse.move(1, 1);
     await page.waitForTimeout(300);

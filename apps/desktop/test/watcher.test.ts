@@ -18,7 +18,7 @@ const until = async (ok: () => boolean, ms = 3000) => {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'aulve 监听 '));
   events.length = 0;
-  watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b') }, 50);
+  watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b') }, 150);
 });
 
 afterEach(async () => {
@@ -27,15 +27,30 @@ afterEach(async () => {
 });
 
 describe('project watcher', () => {
-  it('reports annotation and brief files written from outside, debounced, ignoring temp files', async () => {
+  it('reports annotation and brief files written from outside, ignoring temp files', async () => {
     await writeTextAtomic(join(dir, 'annotations', 'm2.annotations.json'), '{}');
     await writeFile(join(dir, 'briefs', 'b-0001.brief.json'), '{}');
-    await writeFile(join(dir, 'briefs', 'notes.txt'), 'x');
     expect(await until(() => events.includes('b') && events.some((e) => e.startsWith('a:')))).toBe(true);
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 400));
     // Some platforms report no file name; then the window reloads whatever it shows.
     expect(events.filter((e) => e.startsWith('a:')).every((e) => e === 'a:m2' || e === 'a:null')).toBe(true);
-    expect(events.filter((e) => e === 'b')).toHaveLength(1);
+  });
+
+  it('ignores files that are not briefs or annotations', async () => {
+    await writeFile(join(dir, 'briefs', 'notes.txt'), 'x');
+    await writeFile(join(dir, 'annotations', 'm1.annotations.json.123.ab.tmp'), 'x');
+    await new Promise((r) => setTimeout(r, 600));
+    expect(events).toEqual([]);
+  });
+
+  it('coalesces a burst of writes into a few reloads', async () => {
+    for (let i = 1; i <= 10; i++) await writeFile(join(dir, 'briefs', `b-${String(i).padStart(4, '0')}.brief.json`), '{}');
+    expect(await until(() => events.includes('b'))).toBe(true);
+    await new Promise((r) => setTimeout(r, 600));
+    // macOS (FSEvents) may deliver one write in two batches, so allow a little slack.
+    const reloads = events.filter((e) => e === 'b').length;
+    expect(reloads).toBeGreaterThanOrEqual(1);
+    expect(reloads).toBeLessThanOrEqual(3);
   });
 
   it('stops reporting once closed', async () => {
