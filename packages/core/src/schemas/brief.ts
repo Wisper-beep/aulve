@@ -18,6 +18,21 @@ export type BriefGoal = (typeof BRIEF_GOALS)[number];
 export const BRIEF_STATUSES = ['draft', 'sent', 'interpreted', 'confirmed', 'done'] as const;
 export type BriefStatus = (typeof BRIEF_STATUSES)[number];
 
+/**
+ * Status changes a person makes on a brief directly: hand a draft to an agent,
+ * mark it done (from any state), reopen a done brief. `interpreted` and
+ * `confirmed`, and the way back to `sent` after a response, come only from the
+ * interpretation flow; editing `status` in a brief file changes nothing.
+ */
+export function canChangeBriefStatus(from: BriefStatus, to: BriefStatus): boolean {
+  if (from === to || to === 'done') return true;
+  if (from === 'done') return to === 'sent' || to === 'draft';
+  return from === 'draft' && to === 'sent';
+}
+
+/** Fields of a brief file that only Aulve changes; edits made to them outside Aulve are undone. */
+export const BRIEF_OWNED_FIELDS = ['status', 'sent_at'] as const;
+
 export const BriefIdSchema = z.string().regex(/^b-\d{4,}$/, 'brief ids look like b-0001');
 
 const isoTime = z.iso.datetime({ offset: true });

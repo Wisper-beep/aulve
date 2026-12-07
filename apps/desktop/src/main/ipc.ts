@@ -8,7 +8,7 @@ import type { McpManager } from './mcp/manager.js';
 import type { McpBackend } from './mcp/tools.js';
 import { type ProjectWatcher, watchProject } from './project/watcher.js';
 import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
-import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, updateBrief } from './project/brief-store.js';
+import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, syncBriefs, updateBrief } from './project/brief-store.js';
 import { readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
@@ -49,12 +49,21 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
         if (ctx.currentProject === project) ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId);
       });
   };
+  // Brief files edited outside the app keep the status Aulve gave them (brief-store.ts).
+  const syncBriefFiles = () => {
+    void syncBriefs(project)
+      .catch(() => undefined)
+      .finally(() => {
+        if (ctx.currentProject === project) ctx.window()?.webContents.send(IPC.briefsChangedEvent);
+      });
+  };
   ctx.watcher = watchProject(project.dir, {
     annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
-    briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
+    briefs: syncBriefFiles,
     interpretations: syncInterp,
   });
   // Files written while the app was closed.
+  syncBriefFiles();
   syncInterp(null);
 }
 

@@ -67,7 +67,7 @@ const LAYOUT = {
   'aulve.json': 'project manifest; media[] maps media ids (m1, m2, ...) to files',
   'media/': 'media copied into the project (linked media stay where they are)',
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
-  'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1)',
+  'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status and sent_at belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
   'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
   'analysis/': 'analysis results (rebuildable)',
   '.aulve/': 'app cache; do not edit',

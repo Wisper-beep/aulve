@@ -3,12 +3,21 @@
  * Sources are canonicalized and get their frame range and seconds; annotation
  * ids must exist. Same rules as the annotation store: serialized atomic
  * writes, unreadable files are never overwritten.
+ *
+ * Status moves only through Aulve: a person's actions (canChangeBriefStatus)
+ * and the interpretation flow. Aulve keeps a copy of every brief it writes in
+ * `.aulve/briefs/`; reads take `status` and `sent_at` from that copy, so an edit
+ * made to them in the file outside Aulve (an agent rewriting the brief, say)
+ * changes nothing, and syncBriefs puts them back in the file. Other edits are
+ * kept, and a file without a copy (a fresh clone, an older project, a brief an
+ * agent created) is taken as it is.
  */
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import {
   AulveError,
   BRIEFS_DIR,
+  BRIEF_OWNED_FIELDS,
   BRIEF_SCHEMA_ID,
   type Brief,
   type BriefStatus,
@@ -17,6 +26,7 @@ import {
   NewBriefSchema,
   briefFileName,
   briefNumber,
+  canChangeBriefStatus,
   createTimeline,
   formatBriefId,
   frameEndSeconds,
@@ -37,21 +47,68 @@ export function briefRelativePath(id: string): string {
   return `${BRIEFS_DIR}/${briefFileName(id)}`;
 }
 
-async function readBriefFile(file: string): Promise<Brief | null> {
-  const text = await readFileOrNull(file);
-  if (text === null) return null;
+const BRIEF_SUFFIX = '.brief.json';
+const COPY_DIR = join('.aulve', BRIEFS_DIR);
+
+function copyPath(projectDir: string, id: string): string {
+  return join(projectDir, COPY_DIR, briefFileName(id));
+}
+
+function parseBrief(text: string, file: string): Brief {
   const parsed = BriefSchema.safeParse(parseJsonText(text, file, 'E_BAD_BRIEF'));
   if (!parsed.success) throw new AulveError('E_BAD_BRIEF', `${file}: ${describeIssues(parsed.error)}`, 'Fix or remove the file; Aulve will not overwrite it.');
   return parsed.data;
 }
 
-async function briefFileNames(projectDir: string): Promise<string[]> {
+async function readBriefFile(file: string): Promise<Brief | null> {
+  const text = await readFileOrNull(file);
+  return text === null ? null : parseBrief(text, file);
+}
+
+async function readCopy(projectDir: string, id: string): Promise<Brief | null> {
   try {
-    return (await readdir(join(projectDir, BRIEFS_DIR))).filter((n) => n.endsWith('.brief.json'));
+    return await readBriefFile(copyPath(projectDir, id));
+  } catch {
+    return null; // a damaged copy is as good as none
+  }
+}
+
+const sameOwnedFields = (a: Brief, b: Brief) => BRIEF_OWNED_FIELDS.every((k) => a[k] === b[k]);
+
+/** The brief as Aulve sees it: the file, with the fields only Aulve changes taken from its copy. */
+function withOwnedFields(file: Brief, copy: Brief | null): Brief {
+  if (!copy || copy.id !== file.id || sameOwnedFields(file, copy)) return file;
+  const { sent_at: _sentAt, ...rest } = file;
+  return { ...rest, status: copy.status, ...(copy.sent_at !== undefined && { sent_at: copy.sent_at }) };
+}
+
+async function readBrief(project: OpenProject, file: string): Promise<Brief | null> {
+  const b = await readBriefFile(file);
+  return b && withOwnedFields(b, await readCopy(project.dir, b.id));
+}
+
+/** Write the brief file and Aulve's copy of it. */
+async function storeBrief(project: OpenProject, brief: Brief): Promise<void> {
+  const text = toJsonText(brief);
+  await writeTextAtomic(briefPath(project.dir, brief.id), text);
+  await writeCopy(project.dir, brief.id, text);
+}
+
+async function writeCopy(projectDir: string, id: string, text: string): Promise<void> {
+  const path = copyPath(projectDir, id);
+  await mkdir(dirname(path), { recursive: true });
+  await writeTextAtomic(path, text);
+}
+
+async function namesIn(folder: string): Promise<string[]> {
+  try {
+    return (await readdir(folder)).filter((n) => n.endsWith(BRIEF_SUFFIX));
   } catch {
     return [];
   }
 }
+
+const briefFileNames = (projectDir: string) => namesIn(join(projectDir, BRIEFS_DIR));
 
 export interface BriefListing {
   briefs: Brief[];
@@ -66,7 +123,7 @@ export async function listBriefs(project: OpenProject): Promise<BriefListing> {
   for (const name of await briefFileNames(project.dir)) {
     const file = join(project.dir, BRIEFS_DIR, name);
     try {
-      const b = await readBriefFile(file);
+      const b = await readBrief(project, file);
       if (b && briefFileName(b.id) === name) briefs.push(b);
       else if (b) problems.push({ file, message: `the file name does not match its id ${b.id}` });
     } catch (e) {
@@ -78,7 +135,7 @@ export async function listBriefs(project: OpenProject): Promise<BriefListing> {
 }
 
 export async function getBrief(project: OpenProject, id: string): Promise<Brief> {
-  const b = briefNumber(id) === null ? null : await readBriefFile(briefPath(project.dir, id));
+  const b = briefNumber(id) === null ? null : await readBrief(project, briefPath(project.dir, id));
   if (!b) throw new AulveError('E_UNKNOWN_BRIEF', `Unknown brief "${id}"`, 'List the briefs to see the ids that exist.');
   return b;
 }
@@ -122,7 +179,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
     await checkAnnotationIds(project, [...n.annotations, ...n.keep]);
     const sources = await resolveSources(project, n.sources, options.timeline);
     let highest = 0;
-    for (const name of await briefFileNames(project.dir)) highest = Math.max(highest, briefNumber(name.replace(/\.brief\.json$/, '')) ?? 0);
+    for (const name of await briefFileNames(project.dir)) highest = Math.max(highest, briefNumber(name.slice(0, -BRIEF_SUFFIX.length)) ?? 0);
     const brief = BriefSchema.parse({
       schema: BRIEF_SCHEMA_ID,
       id: formatBriefId(highest + 1),
@@ -135,7 +192,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
       status: 'draft',
       created_at: (options.now ?? nowIso)(),
     });
-    await writeTextAtomic(briefPath(project.dir, brief.id), toJsonText(brief));
+    await storeBrief(project, brief);
     return brief;
   });
 }
@@ -146,6 +203,13 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
     if (!parsed.success) throw invalid('E_BAD_BRIEF', parsed.error);
     const { sources, ...rest } = parsed.data;
     const current = await getBrief(project, id);
+    if (rest.status && !canChangeBriefStatus(current.status, rest.status)) {
+      throw new AulveError(
+        'E_BAD_STATUS_CHANGE',
+        `${id} cannot go from ${current.status} to ${rest.status}`,
+        'A person hands a draft to an agent, marks a brief done or reopens it; interpreted and confirmed come from the interpretation flow.',
+      );
+    }
     await checkAnnotationIds(project, [...(rest.annotations ?? []), ...(rest.keep ?? [])]);
     const now = (options.now ?? nowIso)();
     const next = BriefSchema.safeParse({
@@ -156,7 +220,7 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
       updated_at: now,
     });
     if (!next.success) throw invalid('E_BAD_BRIEF', next.error);
-    await writeTextAtomic(briefPath(project.dir, id), toJsonText(next.data));
+    await storeBrief(project, next.data);
     return next.data;
   });
 }
@@ -169,8 +233,47 @@ export async function writeBriefStatusLocked(project: OpenProject, id: string, s
   const current = await getBrief(project, id);
   if (current.status === status) return current;
   const next = BriefSchema.parse({ ...current, status, ...(status === 'sent' ? { sent_at: now } : {}), updated_at: now });
-  await writeTextAtomic(briefPath(project.dir, id), toJsonText(next));
+  await storeBrief(project, next);
   return next;
+}
+
+/**
+ * Bring brief files and Aulve's copies into agreement after edits made outside
+ * Aulve (the watcher saw a change, or a project was opened): `status` and
+ * `sent_at` edits are put back, other edits are kept and copied, a file
+ * without a copy is taken as it is, and the copy of a removed file goes.
+ * Unreadable files are left alone. Returns the briefs whose fields were put back.
+ */
+export function syncBriefs(project: OpenProject): Promise<string[]> {
+  return withProjectLock(project.dir, async () => {
+    const restored: string[] = [];
+    const names = new Set([...(await briefFileNames(project.dir)), ...(await namesIn(join(project.dir, COPY_DIR)))]);
+    for (const name of names) {
+      const id = name.slice(0, -BRIEF_SUFFIX.length);
+      if (briefNumber(id) === null) continue;
+      const file = briefPath(project.dir, id);
+      const text = await readFileOrNull(file);
+      if (text === null) {
+        await rm(copyPath(project.dir, id), { force: true });
+        continue;
+      }
+      let brief: Brief;
+      try {
+        brief = parseBrief(text, file);
+      } catch {
+        continue; // listed as a problem; never overwritten
+      }
+      if (brief.id !== id) continue;
+      const copy = await readCopy(project.dir, id);
+      if (copy && !sameOwnedFields(brief, copy)) {
+        await storeBrief(project, withOwnedFields(brief, copy));
+        restored.push(id);
+      } else if ((await readFileOrNull(copyPath(project.dir, id))) !== text) {
+        await writeCopy(project.dir, id, text);
+      }
+    }
+    return restored;
+  });
 }
 
 /** Hand a brief to an agent: a draft becomes `sent`; later statuses are kept. */

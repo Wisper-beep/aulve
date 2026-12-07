@@ -5,7 +5,8 @@ import type { TimelineSpec } from '@aulve/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { OpenProject } from '../src/shared/api.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
-import { briefPath, briefRelativePath, createBrief, getBrief, listBriefs, markBriefSent, updateBrief } from '../src/main/project/brief-store.js';
+import { briefPath, briefRelativePath, createBrief, getBrief, listBriefs, markBriefSent, syncBriefs, updateBrief } from '../src/main/project/brief-store.js';
+import { writeFeedback, writeInterpretation } from '../src/main/project/interpretation-store.js';
 import { createProject, writeManifest } from '../src/main/project/project-store.js';
 
 let base: string;
@@ -102,5 +103,101 @@ describe('brief store', () => {
     expect(await readFile(join(project.dir, 'briefs', 'b-0002.brief.json'), 'utf8')).toBe('{ not json');
     // New ids skip past every existing file name.
     expect((await createBrief(project, { title: 'next', goal: 'fix' }, options)).id).toBe('b-0004');
+  });
+
+  it('only lets a person send, finish and reopen a brief', async () => {
+    const b = await createBrief(project, { title: 't', goal: 'fix', sources: [{ media: 'm1', range: '0s' }] }, options);
+    for (const to of ['interpreted', 'confirmed'] as const) expect(await codeOf(updateBrief(project, b.id, { status: to }, options))).toBe('E_BAD_STATUS_CHANGE');
+    await markBriefSent(project, b.id, options);
+    expect(await codeOf(updateBrief(project, b.id, { status: 'draft' }, options))).toBe('E_BAD_STATUS_CHANGE');
+    // The interpretation flow moves it on; the person cannot take the confirmation back by hand.
+    await writeInterpretation(project, b.id, { summary: '推近' }, options);
+    await writeFeedback(project, b.id, { revision: 1, decision: 'confirmed' }, options);
+    expect(await codeOf(updateBrief(project, b.id, { status: 'sent' }, options))).toBe('E_BAD_STATUS_CHANGE');
+    expect((await updateBrief(project, b.id, { status: 'done' }, options)).status).toBe('done');
+    expect(await codeOf(updateBrief(project, b.id, { status: 'confirmed' }, options))).toBe('E_BAD_STATUS_CHANGE');
+    expect((await updateBrief(project, b.id, { status: 'sent' }, options)).status).toBe('sent'); // reopened
+  });
+});
+
+describe('brief files edited outside Aulve', () => {
+  const file = (id: string) => briefPath(project.dir, id);
+  const onDisk = async (id: string) => JSON.parse(await readFile(file(id), 'utf8')) as Record<string, unknown>;
+  /** Rewrite a brief file the way an agent or an editor would. */
+  const edit = async (id: string, change: Record<string, unknown>) => writeFile(file(id), JSON.stringify({ ...(await onDisk(id)), ...change }, null, 2));
+
+  async function confirmedBrief(): Promise<string> {
+    const b = await createBrief(project, { title: '推镜头', goal: 'replicate', sources: [{ media: 'm1', range: '1s..2s' }] }, options);
+    await markBriefSent(project, b.id, options);
+    await writeInterpretation(project, b.id, { summary: '推近' }, options);
+    await writeFeedback(project, b.id, { revision: 1, decision: 'confirmed' }, options);
+    return b.id;
+  }
+
+  it('keeps the confirmation when an agent rewrites the brief with another status, and keeps its other edits', async () => {
+    const id = await confirmedBrief();
+    const sentAt = (await getBrief(project, id)).sent_at;
+    await edit(id, { status: 'sent', sent_at: '2027-01-01T00:00:00.000Z', intent: '再快一点' });
+    // Reads already see Aulve's status, before the watcher has run.
+    expect(await getBrief(project, id)).toMatchObject({ status: 'confirmed', sent_at: sentAt, intent: '再快一点' });
+    expect((await listBriefs(project)).briefs[0]).toMatchObject({ status: 'confirmed' });
+    // The sync puts the status back into the file.
+    expect(await syncBriefs(project)).toEqual([id]);
+    expect(await onDisk(id)).toMatchObject({ status: 'confirmed', sent_at: sentAt, intent: '再快一点' });
+    expect(await syncBriefs(project)).toEqual([]);
+  });
+
+  it('does not let a file confirm or finish a brief', async () => {
+    const b = await createBrief(project, { title: 't', goal: 'fix', sources: [{ media: 'm1', range: '0s' }] }, options);
+    await markBriefSent(project, b.id, options);
+    for (const status of ['confirmed', 'done', 'interpreted', 'draft']) {
+      await edit(b.id, { status });
+      expect((await getBrief(project, b.id)).status).toBe('sent');
+    }
+    await syncBriefs(project);
+    expect((await onDisk(b.id)).status).toBe('sent');
+  });
+
+  it('keeps a brief marked done when its file is rewritten', async () => {
+    const id = await confirmedBrief();
+    await updateBrief(project, id, { status: 'done' }, options);
+    await edit(id, { status: 'confirmed' });
+    expect((await getBrief(project, id)).status).toBe('done');
+    // A direct interpretation write is still refused because the brief is done.
+    await expect(writeInterpretation(project, id, { summary: '又改了' }, options)).rejects.toMatchObject({ code: 'E_BRIEF_DONE' });
+  });
+
+  it('takes other edits as they are and follows them in its copy', async () => {
+    const id = await confirmedBrief();
+    await edit(id, { title: '改过的标题' });
+    expect(await syncBriefs(project)).toEqual([]);
+    expect(await onDisk(id)).toMatchObject({ title: '改过的标题', status: 'confirmed' });
+    const copy = JSON.parse(await readFile(join(project.dir, '.aulve', 'briefs', `${id}.brief.json`), 'utf8'));
+    expect(copy.title).toBe('改过的标题');
+  });
+
+  it('takes files without a copy as they are (a fresh clone, an older project, a brief an agent created)', async () => {
+    const id = await confirmedBrief();
+    await updateBrief(project, id, { status: 'done' }, options);
+    await rm(join(project.dir, '.aulve'), { recursive: true, force: true }); // as after git clone
+    expect((await getBrief(project, id)).status).toBe('done');
+    await writeFile(file('b-0002'), JSON.stringify({ schema: 'aulve.brief/1', id: 'b-0002', title: '外部写入', goal: 'analyze', status: 'sent', created_at: '2026-12-06T10:00:00Z' }));
+    expect(await syncBriefs(project)).toEqual([]);
+    expect((await getBrief(project, 'b-0002')).status).toBe('sent');
+    // From now on the copies protect them.
+    await edit(id, { status: 'sent' });
+    expect((await getBrief(project, id)).status).toBe('done');
+  });
+
+  it('forgets the copy of a removed brief and leaves unreadable files alone', async () => {
+    const id = await confirmedBrief();
+    await rm(file(id));
+    await syncBriefs(project);
+    await writeFile(file(id), '{ broken');
+    expect(await syncBriefs(project)).toEqual([]);
+    expect(await readFile(file(id), 'utf8')).toBe('{ broken');
+    // A new file under the same id is taken as it is: the old copy is gone.
+    await writeFile(file(id), JSON.stringify({ schema: 'aulve.brief/1', id, title: '新的', goal: 'fix', status: 'draft', created_at: '2026-12-06T10:00:00Z' }));
+    expect((await getBrief(project, id)).status).toBe('draft');
   });
 });

@@ -142,6 +142,20 @@ describe.skipIf(!canRunE2e)('interpretation e2e (needs uv and a build)', () => {
     await waitFor('confirmed', briefStatus, (v) => v === 'confirmed');
     expect(await card().getAttribute('data-state')).toBe('confirmed');
 
+    // An agent rewriting the brief file cannot take the confirmation back: the status is put
+    // back in the file, its other edits stay.
+    const briefFile = join(session.projectDir, 'briefs', 'b-0001.brief.json');
+    const brief = JSON.parse(await readFile(briefFile, 'utf8')) as Record<string, unknown>;
+    await writeFile(briefFile, JSON.stringify({ ...brief, status: 'sent', intent: '代理改过的意图' }, null, 2));
+    const restored = await waitFor(
+      'status put back in the file',
+      async () => JSON.parse(await readFile(briefFile, 'utf8')) as Record<string, unknown>,
+      (b) => b.status === 'confirmed' && b.intent === '代理改过的意图',
+    );
+    expect(restored.sent_at).toBe(brief.sent_at);
+    expect(await briefStatus()).toBe('confirmed');
+    expect(await call('aulve_get_brief', { id: 'b-0001' })).toMatchObject({ brief: { status: 'confirmed' } });
+
     // The agent finishes and says so; the person marks the brief done and the response form goes away.
     await page.getByTestId('brief-done').click();
     await waitFor('done', briefStatus, (v) => v === 'done');
