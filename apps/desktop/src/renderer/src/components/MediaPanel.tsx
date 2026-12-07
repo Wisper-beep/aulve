@@ -7,20 +7,19 @@ import {
   MenuPopover,
   MenuTrigger,
   SplitButton,
-  Subtitle2,
   makeStyles,
   mergeClasses,
   tokens,
   type MenuButtonProps,
 } from '@fluentui/react-components';
-import { ArrowImport20Regular, MusicNote220Regular, Video20Regular } from '@fluentui/react-icons';
+import { ArrowImport20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular } from '@fluentui/react-icons';
 import { type DragEvent, useState } from 'react';
 import type { ImportMode, MediaItem } from '../../../shared/api';
 import { useI18n } from '../i18n';
+import { useShellStyles } from '../styles';
 import { formatFps } from './common';
 
 const useStyles = makeStyles({
-  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}` },
   list: { flexGrow: 1, overflowY: 'auto', padding: `0 ${tokens.spacingHorizontalXS} ${tokens.spacingVerticalS}`, display: 'flex', flexDirection: 'column', gap: '2px' },
   dropActive: { outline: `2px dashed ${tokens.colorBrandStroke1}`, outlineOffset: '-4px' },
   item: {
@@ -38,11 +37,15 @@ const useStyles = makeStyles({
     cursor: 'pointer',
     ':hover': { backgroundColor: tokens.colorSubtleBackgroundHover },
   },
-  selected: { backgroundColor: tokens.colorSubtleBackgroundSelected, ':hover': { backgroundColor: tokens.colorSubtleBackgroundSelected } },
+  selected: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    boxShadow: `inset 3px 0 0 ${tokens.colorBrandBackground}`,
+    ':hover': { backgroundColor: tokens.colorSubtleBackgroundSelected },
+  },
   icon: { color: tokens.colorNeutralForeground3, paddingTop: '1px' },
+  iconActive: { color: tokens.colorBrandForeground1 },
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: tokens.fontSizeBase300 },
   meta: { color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase100 },
-  empty: { padding: tokens.spacingHorizontalM, color: tokens.colorNeutralForeground3 },
 });
 
 export interface MediaPanelProps {
@@ -55,6 +58,7 @@ export interface MediaPanelProps {
 
 export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }: MediaPanelProps) {
   const styles = useStyles();
+  const shell = useShellStyles();
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
 
@@ -69,8 +73,11 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }:
 
   return (
     <>
-      <div className={styles.header}>
-        <Subtitle2>{t('media.title')}</Subtitle2>
+      <div className={shell.panelHeader}>
+        <span className={shell.panelTitle}>
+          {t('media.title')}
+          {items.length > 0 && <span className={shell.count}>{items.length}</span>}
+        </span>
         <Menu positioning="below-end">
           <MenuTrigger disableButtonEnhancement>
             {(triggerProps: MenuButtonProps) => (
@@ -97,7 +104,12 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }:
         onDrop={onDrop}
         data-testid="media-list"
       >
-        {items.length === 0 && <Caption1 className={styles.empty}>{t('media.empty')}</Caption1>}
+        {items.length === 0 && (
+          <div className={shell.empty}>
+            <VideoClip24Regular className={shell.emptyIcon} />
+            <Caption1>{t('media.empty')}</Caption1>
+          </div>
+        )}
         {items.map((m) => (
           <button
             key={m.ref.id}
@@ -107,7 +119,7 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }:
             title={m.absPath}
             data-testid={`media-item-${m.ref.id}`}
           >
-            <span className={styles.icon}>{m.summary && !m.summary.hasVideo ? <MusicNote220Regular /> : <Video20Regular />}</span>
+            <span className={mergeClasses(styles.icon, m.ref.id === activeId && styles.iconActive)}>{m.summary && !m.summary.hasVideo ? <MusicNote220Regular /> : <Video20Regular />}</span>
             <span style={{ minWidth: 0 }}>
               <div className={styles.name}>{m.ref.label ?? m.ref.path}</div>
               <div className={styles.meta}>

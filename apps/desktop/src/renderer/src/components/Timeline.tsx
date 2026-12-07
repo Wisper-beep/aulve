@@ -8,7 +8,7 @@
  * with wavesurfer.js because selection snapping and the address ruler are
  * frame-based, while wavesurfer's model is time-based.
  */
-import { Button, Caption1, Tooltip, makeStyles, tokens } from '@fluentui/react-components';
+import { Button, Caption1, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ArrowMaximize20Regular, Dismiss16Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +16,7 @@ import type { MediaPeaks, MediaTimeline, Selection } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import { ACCENT } from '../theme';
 import { INTERP_COLOR } from './Interpretation';
 
 const RULER = 24;
@@ -47,6 +48,8 @@ export interface TimelineProps {
   /** Timed elements of the agent's interpretation on this media. */
   interpretation?: InterpMark[];
   focusedInterp?: number | null;
+  /** Changes when the theme does, so the canvas is drawn again in the new colors. */
+  theme?: string;
   onSelectInterpretation?: (mark: InterpMark) => void;
 }
 
@@ -91,6 +94,7 @@ export function TimelineView({
   onSelectAnnotation,
   interpretation = [],
   focusedInterp = null,
+  theme,
   onSelectInterpretation,
 }: TimelineProps) {
   const styles = useStyles();
@@ -172,7 +176,7 @@ export function TimelineView({
       text: cssVar(canvas, '--colorNeutralForeground3', '#adadad'),
       wave: cssVar(canvas, '--colorBrandForeground2', '#479ef5'),
       sel: cssVar(canvas, '--colorBrandBackground', '#115ea3'),
-      head: cssVar(canvas, '--colorPaletteRedBorderActive', '#d13438'),
+      head: ACCENT,
       font: cssVar(canvas, '--fontFamilyMonospace', 'monospace'),
     };
     const x = (s: number) => (s - view.scroll) * view.scale;
@@ -362,7 +366,17 @@ export function TimelineView({
     }
     ctx.fillStyle = colors.head;
     ctx.fillRect(Math.round(hx0), 0, 2, height);
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp]);
+    // A cap on the ruler, so the playhead is easy to find and to grab.
+    const cx = Math.round(hx0) + 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, 0);
+    ctx.lineTo(cx + 5, 0);
+    ctx.lineTo(cx + 5, 6);
+    ctx.lineTo(cx, 11);
+    ctx.lineTo(cx - 5, 6);
+    ctx.closePath();
+    ctx.fill();
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme]);
 
   /** Interpretation element under a point of its lane: the shortest one that covers it. */
   const interpAt = (px: number): InterpMark | null => {
@@ -481,7 +495,6 @@ export function TimelineView({
   return (
     <section className={shell.pane}>
       <div className={shell.paneHeader}>
-        <Caption1>{t('timeline.title')}</Caption1>
         <Tooltip content={t('timeline.fit')} relationship="label">
           <Button size="small" appearance="subtle" icon={<ArrowMaximize20Regular />} onClick={() => setView({ scale: minScale, scroll: 0 })} />
         </Tooltip>
@@ -494,16 +507,18 @@ export function TimelineView({
         <span className={styles.spacer} />
         {sel ? (
           <>
-            <span className={styles.sel} data-testid="selection-label">
+            <span className={mergeClasses(styles.sel, shell.headerGroup)} data-testid="selection-label">
               {mediaId}@{formatFrame(tl, sel.start)}..{formatFrame(tl, sel.end)}
             </span>
-            <Caption1>{t('timeline.selectionInfo', { frames: String(selFrames), seconds: selSeconds.toFixed(3) })}</Caption1>
+            <Caption1 className={shell.shrink}>{t('timeline.selectionInfo', { frames: String(selFrames), seconds: selSeconds.toFixed(3) })}</Caption1>
             <Tooltip content={t('timeline.clearSelection')} relationship="label">
               <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} onClick={() => onSelection(null)} />
             </Tooltip>
           </>
         ) : (
-          <Caption1>{t('timeline.hint')}</Caption1>
+          <Caption1 className={shell.shrink} title={t('timeline.hint')}>
+            {t('timeline.hint')}
+          </Caption1>
         )}
       </div>
       <div

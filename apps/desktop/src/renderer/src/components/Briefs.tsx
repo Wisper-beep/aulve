@@ -1,8 +1,8 @@
 /**
  * Briefs: the list in the side panel and the read view in the inspector.
  */
-import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
+import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, DocumentBulletList24Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus } from '@aulve/core';
 import type { ReactNode } from 'react';
 import type { Annotation, Brief, BriefListing } from '../../../shared/api';
@@ -28,11 +28,23 @@ const useStyles = makeStyles({
     cursor: 'pointer',
     ':hover': { backgroundColor: tokens.colorNeutralBackground2Hover },
   },
-  itemActive: { backgroundColor: tokens.colorNeutralBackground2Selected, ':hover': { backgroundColor: tokens.colorNeutralBackground2Selected } },
+  itemActive: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    boxShadow: `inset 3px 0 0 ${tokens.colorBrandBackground}`,
+    ':hover': { backgroundColor: tokens.colorSubtleBackgroundSelected },
+  },
   itemTop: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalS },
   mono: { fontFamily: tokens.fontFamilyMonospace },
   muted: { color: tokens.colorNeutralForeground3 },
   title: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  viewTitle: { fontSize: tokens.fontSizeBase400, fontWeight: tokens.fontWeightSemibold, lineHeight: tokens.lineHeightBase400, overflowWrap: 'anywhere' },
+  groupTitle: {
+    marginTop: tokens.spacingVerticalS,
+    paddingTop: tokens.spacingVerticalM,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+    fontWeight: tokens.fontWeightSemibold,
+    fontSize: tokens.fontSizeBase300,
+  },
   empty: { padding: `0 ${tokens.spacingHorizontalM}`, color: tokens.colorNeutralForeground3 },
   warn: { display: 'flex', gap: tokens.spacingHorizontalXS, padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalM}`, color: tokens.colorPaletteYellowForeground1, wordBreak: 'break-all' },
   actions: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalS },
@@ -79,14 +91,20 @@ export function BriefsPanel({
   onNew: () => void;
 }) {
   const styles = useStyles();
+  const shell = useShellStyles();
   const { t } = useI18n();
   return (
     <div className={styles.panel} data-testid="briefs-panel">
-      <div className={styles.header}>
-        <Subtitle2 className={styles.grow}>{t('nav.briefs')}</Subtitle2>
-        <Button size="small" icon={<Add16Regular />} disabled={!canCompose} onClick={onNew} title={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')}>
-          {t('brief.new')}
-        </Button>
+      <div className={shell.panelHeader}>
+        <span className={shell.panelTitle}>
+          {t('nav.briefs')}
+          {listing.briefs.length > 0 && <span className={shell.count}>{listing.briefs.length}</span>}
+        </span>
+        <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
+          <Button size="small" icon={<Add16Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && onNew()}>
+            {t('brief.new')}
+          </Button>
+        </Tooltip>
       </div>
       {listing.problems.map((p) => (
         <Caption1 key={p.file} className={styles.warn}>
@@ -94,7 +112,12 @@ export function BriefsPanel({
           {p.message}
         </Caption1>
       ))}
-      {listing.briefs.length === 0 && <Caption1 className={styles.empty}>{t('brief.empty')}</Caption1>}
+      {listing.briefs.length === 0 && (
+        <div className={shell.empty}>
+          <DocumentBulletList24Regular className={shell.emptyIcon} />
+          <Caption1>{t('brief.empty')}</Caption1>
+        </div>
+      )}
       <div className={styles.list}>
         {[...listing.briefs].reverse().map((b) => (
           <button key={b.id} type="button" className={mergeClasses(styles.item, b.id === activeId && styles.itemActive)} onClick={() => onSelect(b.id)} data-testid={`brief-item-${b.id}`}>
@@ -162,12 +185,13 @@ export function BriefView({
       <div className={styles.itemTop}>
         <Subtitle2 className={styles.mono}>{brief.id}</Subtitle2>
         <StatusBadge status={brief.status} />
+        <span className={styles.grow} />
+        <Tooltip content={t('brief.edit')} relationship="label">
+          <Button size="small" appearance="subtle" icon={<Edit16Regular />} onClick={onEdit} data-testid="brief-edit" />
+        </Tooltip>
       </div>
-      <Text weight="semibold">{brief.title}</Text>
+      <Text className={styles.viewTitle}>{brief.title}</Text>
       <div className={styles.actions}>
-        <Button size="small" icon={<Edit16Regular />} onClick={onEdit} data-testid="brief-edit">
-          {t('brief.edit')}
-        </Button>
         <Button size="small" appearance={brief.status === 'draft' ? 'primary' : 'secondary'} icon={brief.status === 'draft' ? <Bot20Regular /> : <Copy16Regular />} onClick={onSend} data-testid="brief-view-send">
           {brief.status === 'draft' ? t('brief.send') : t('brief.copyAgain')}
         </Button>
@@ -182,6 +206,7 @@ export function BriefView({
         )}
       </div>
       {children}
+      <span className={styles.groupTitle}>{t('brief.contents')}</span>
       <div className={shell.fields}>
         <span className={shell.fieldLabel}>{t('brief.field.goal')}</span>
         <span>{t(`brief.goal.${brief.goal}` as MessageKey)}</span>

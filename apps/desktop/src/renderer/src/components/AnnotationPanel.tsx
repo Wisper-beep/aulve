@@ -24,7 +24,7 @@ const useStyles = makeStyles({
   },
   row: {
     display: 'grid',
-    gridTemplateColumns: '10px 28px max-content 1fr',
+    gridTemplateColumns: '10px auto auto minmax(0, 1fr)',
     alignItems: 'center',
     columnGap: tokens.spacingHorizontalS,
     padding: `${tokens.spacingVerticalXS} ${tokens.spacingHorizontalS}`,
@@ -36,11 +36,17 @@ const useStyles = makeStyles({
     fontSize: tokens.fontSizeBase200,
     ':hover': { backgroundColor: tokens.colorNeutralBackground1Hover },
   },
-  rowSelected: { backgroundColor: tokens.colorNeutralBackground1Selected, ':hover': { backgroundColor: tokens.colorNeutralBackground1Selected } },
+  rowSelected: {
+    backgroundColor: tokens.colorNeutralBackground1Selected,
+    boxShadow: `inset 3px 0 0 ${tokens.colorBrandBackground}`,
+    ':hover': { backgroundColor: tokens.colorNeutralBackground1Selected },
+  },
+  count: { color: tokens.colorNeutralForeground3, fontWeight: tokens.fontWeightRegular, marginLeft: tokens.spacingHorizontalXS },
+  emptyHint: { color: tokens.colorNeutralForeground3, lineHeight: tokens.lineHeightBase300 },
   dot: { width: '10px', height: '10px', borderRadius: '50%' },
   mono: { fontFamily: tokens.fontFamilyMonospace, whiteSpace: 'nowrap' },
   snippet: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: tokens.colorNeutralForeground2 },
-  detail: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS },
+  detail: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS, paddingTop: tokens.spacingVerticalS, minWidth: 0 },
   label: { color: tokens.colorNeutralForeground3 },
   chips: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS },
   warn: { display: 'flex', gap: tokens.spacingHorizontalXS, alignItems: 'center', color: tokens.colorPaletteYellowForeground1 },
@@ -72,21 +78,22 @@ export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteF
     <section className={shell.section} data-testid="annotation-panel">
       <div className={styles.header}>
         <Subtitle2 className={styles.grow}>
-          {t('ann.title')} · {items.length}
+          {t('ann.title')}
+          <span className={styles.count}>{items.length}</span>
         </Subtitle2>
         <Tooltip content={hasSelection ? t('ann.addRangeTip') : t('ann.needSelection')} relationship="description">
-          <Button size="small" icon={<TextBulletListSquareEdit20Regular />} disabled={!hasSelection} onClick={onAddRange} data-testid="ann-add-range">
+          <Button size="small" appearance="subtle" icon={<TextBulletListSquareEdit20Regular />} disabledFocusable={!hasSelection} onClick={() => hasSelection && onAddRange()} data-testid="ann-add-range">
             {t('ann.addRange')}
           </Button>
         </Tooltip>
         <Tooltip content={t('ann.addCommentTip')} relationship="description">
-          <Button size="small" icon={<CommentAdd16Regular />} onClick={onAddComment} data-testid="ann-add-comment">
+          <Button size="small" appearance="subtle" icon={<CommentAdd16Regular />} onClick={onAddComment} data-testid="ann-add-comment">
             {t('ann.addComment')}
           </Button>
         </Tooltip>
       </div>
       {items.length === 0 ? (
-        <Caption1 className={styles.label}>{t('ann.empty')}</Caption1>
+        <Caption1 className={styles.emptyHint}>{t('ann.empty')}</Caption1>
       ) : (
         <div className={styles.list} role="listbox" aria-label={t('ann.title')}>
           {items.map((item) => (

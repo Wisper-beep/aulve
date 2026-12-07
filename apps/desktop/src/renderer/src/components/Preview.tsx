@@ -6,7 +6,7 @@
  * which frame is on screen. Both map times to frame indices through the
  * engine's frame timeline, never through frame rate arithmetic.
  */
-import { Button, Caption1, Spinner, Tooltip, makeStyles, tokens } from '@fluentui/react-components';
+import { Button, Caption1, Spinner, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ChevronDoubleLeft20Regular, ChevronDoubleRight20Regular, Next20Regular, Pause20Regular, Play20Regular, Previous20Regular } from '@fluentui/react-icons';
 import { createTimeline, formatFrame, frameAtSeconds, frameMidSeconds, frameSeconds } from '@aulve/core';
 import { ALL_FORMATS, CanvasSink, Input, UrlSource } from 'mediabunny';
@@ -22,8 +22,9 @@ const useStyles = makeStyles({
   layer: { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' },
   hidden: { opacity: 0, pointerEvents: 'none' },
   center: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: tokens.spacingHorizontalXXL, color: tokens.colorNeutralForeground3, textAlign: 'center' },
-  label: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap' },
-  dim: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground3, whiteSpace: 'nowrap' },
+  label: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap', flexShrink: 0, marginLeft: tokens.spacingHorizontalS, fontWeight: tokens.fontWeightSemibold },
+  dim: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground3, whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: tokens.spacingHorizontalS, fontSize: tokens.fontSizeBase200 },
+  transport: { display: 'flex', alignItems: 'center', flexShrink: 0 },
   warn: { color: tokens.colorPaletteYellowForeground1 },
 });
 
@@ -206,7 +207,7 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
   return (
     <section className={shell.pane}>
       <div className={shell.paneHeader}>
-        <Caption1>{t('preview.title')}</Caption1>
+        <span className={styles.transport}>
         <Tooltip content={t('preview.first')} relationship="label">
           <Button size="small" appearance="subtle" icon={<Previous20Regular />} onClick={() => onFrame(0)} />
         </Tooltip>
@@ -229,13 +230,14 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
         <Tooltip content={t('preview.last')} relationship="label">
           <Button size="small" appearance="subtle" icon={<Next20Regular />} onClick={() => onFrame(tl.count - 1)} />
         </Tooltip>
+        </span>
         <span className={styles.label} data-testid="frame-label">
           {item.ref.id}@{formatFrame(tl, frame)}
         </span>
         <span className={styles.dim}>
           #{frame} / {tl.count - 1} · {frameSeconds(tl, frame).toFixed(3)} s{timelineFile.vfr ? ` · ${t('media.vfr')}` : ''}
         </span>
-        {mismatch && <Caption1 className={styles.warn}>{t('preview.mismatch', { decoded: String(shown) })}</Caption1>}
+        {mismatch && <Caption1 className={mergeClasses(styles.warn, shell.shrink)}>{t('preview.mismatch', { decoded: String(shown) })}</Caption1>}
         {headerExtra}
       </div>
       <div ref={stageRef} className={styles.stage} data-testid="preview" data-status={status} data-frame={frame} data-decoded-frame={shown ?? ''} data-playing={playing}>

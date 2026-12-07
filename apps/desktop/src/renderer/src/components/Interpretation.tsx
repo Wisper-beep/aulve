@@ -4,7 +4,7 @@
  * on the timeline), assumptions, plan and questions. The person answers the
  * questions and confirms or asks for changes; the agent reads that over MCP.
  */
-import { Badge, type BadgeProps, Button, Caption1, Text, Textarea, makeStyles, tokens } from '@fluentui/react-components';
+import { Badge, type BadgeProps, Button, Caption1, Text, Textarea, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ArrowUndo16Regular, Bot16Regular, Checkmark16Regular, ChevronDown16Regular, ChevronRight16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus, FeedbackDecision, InterpElement } from '@aulve/core';
 import { useState } from 'react';
@@ -20,19 +20,37 @@ const useStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalS,
-    padding: tokens.spacingHorizontalM,
-    borderRadius: tokens.borderRadiusMedium,
+    padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM}`,
+    borderRadius: tokens.borderRadiusLarge,
     border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderLeft: `3px solid ${INTERP_COLOR}`,
-    backgroundColor: tokens.colorNeutralBackground2,
+    backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: tokens.shadow2,
+    minWidth: 0,
   },
   head: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalS, flexWrap: 'wrap' },
+  agentIcon: { color: INTERP_COLOR, display: 'flex' },
+  meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, marginTop: `calc(-1 * ${tokens.spacingVerticalXS})` },
+  summary: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: tokens.fontSizeBase300, lineHeight: tokens.lineHeightBase400 },
+  caption: { marginTop: tokens.spacingVerticalXS, color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200, fontWeight: tokens.fontWeightSemibold },
+  rows: { margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 },
+  row: {
+    display: 'grid',
+    gridTemplateColumns: 'auto minmax(0, 1fr)',
+    columnGap: tokens.spacingHorizontalS,
+    alignItems: 'baseline',
+    padding: `${tokens.spacingVerticalXXS} ${tokens.spacingHorizontalXS}`,
+    borderRadius: tokens.borderRadiusMedium,
+    fontSize: tokens.fontSizeBase200,
+  },
+  rowActive: { backgroundColor: 'rgba(60, 200, 200, 0.14)', boxShadow: `inset 2px 0 0 ${INTERP_COLOR}` },
+  rowMain: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: tokens.spacingHorizontalS, minWidth: 0, overflowWrap: 'anywhere' },
+  rowDetails: { gridColumn: '2', color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase100, overflowWrap: 'anywhere' },
+  bullets: { margin: 0, paddingLeft: '1.2em', display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXXS, fontSize: tokens.fontSizeBase200 },
   muted: { color: tokens.colorNeutralForeground3 },
   mono: { fontFamily: tokens.fontFamilyMonospace },
   text: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' },
   list: { margin: 0, paddingLeft: '1.2em', display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXXS },
-  element: { display: 'flex', alignItems: 'baseline', gap: tokens.spacingHorizontalS, flexWrap: 'wrap', fontSize: tokens.fontSizeBase200 },
-  elementActive: { outline: `1px solid ${INTERP_COLOR}`, outlineOffset: '2px', borderRadius: tokens.borderRadiusSmall },
   at: {
     fontFamily: tokens.fontFamilyMonospace,
     fontSize: tokens.fontSizeBase200,
@@ -178,36 +196,38 @@ function Revision({
   return (
     <div className={styles.card} data-testid="interp-card" data-state={feedback ? feedback.decision : 'review'} data-revision={i.revision}>
       <div className={styles.head}>
-        <Bot16Regular />
+        <span className={styles.agentIcon}>
+          <Bot16Regular />
+        </span>
         <Text weight="semibold">{t('interp.title')}</Text>
-        <Caption1 className={styles.muted}>
-          {t('interp.revision', { n: String(i.revision) })}
-          {i.agent ? ` · ${t('interp.by', { agent: i.agent })}` : ''}
-          {i.via === 'file' ? ` · ${t('interp.viaFile')}` : ''}
-          {i.written_at ? ` · ${formatTime(i.written_at, language)}` : ''}
-        </Caption1>
       </div>
+      <span className={styles.meta}>
+        {t('interp.revision', { n: String(i.revision) })}
+        {i.agent ? ` · ${t('interp.by', { agent: i.agent })}` : ''}
+        {i.via === 'file' ? ` · ${t('interp.viaFile')}` : ''}
+        {i.written_at ? ` · ${formatTime(i.written_at, language)}` : ''}
+      </span>
       {rejected && (
         <Caption1 className={styles.warn} data-testid="interp-rejected">
           <Warning16Regular />
           {rejected}
         </Caption1>
       )}
-      <Text className={styles.text} data-testid="interp-summary">
+      <Text className={styles.summary} data-testid="interp-summary">
         {i.summary}
       </Text>
 
       {i.elements.length > 0 && (
         <>
-          <Caption1 className={shell.fieldLabel}>{t('interp.elements')}</Caption1>
-          <ul className={styles.list} data-testid="interp-elements">
+          <span className={styles.caption}>{t('interp.elements')}</span>
+          <ul className={styles.rows} data-testid="interp-elements">
             {i.elements.map((el, k) => (
               // Elements have no id; feedback refers to them by index.
-              <li key={k} className={focused === k ? styles.elementActive : undefined} data-testid={`interp-element-${k}`} data-focused={focused === k ? 'true' : undefined}>
-                <span className={styles.element}>
-                  <Badge size="small" appearance="tint" color="informative">
-                    {t(`interp.kind.${el.kind}` as MessageKey)}
-                  </Badge>
+              <li key={k} className={mergeClasses(styles.row, focused === k && styles.rowActive)} data-testid={`interp-element-${k}`} data-focused={focused === k ? 'true' : undefined}>
+                <Badge size="small" appearance="tint" color="informative">
+                  {t(`interp.kind.${el.kind}` as MessageKey)}
+                </Badge>
+                <span className={styles.rowMain}>
                   {el.at && el.media && el.frames ? (
                     <button type="button" className={styles.at} title={t('interp.jump', { at: `${el.media}@${el.at}` })} onClick={() => onJump(k, el)} data-testid={`interp-jump-${k}`}>
                       {el.media}@{el.at}
@@ -217,8 +237,8 @@ function Revision({
                   ) : null}
                   {el.color && <span className={styles.swatch} style={{ backgroundColor: el.color }} title={el.color} />}
                   {el.label && <span>{el.label}</span>}
-                  {details(el) && <span className={styles.muted}>{details(el)}</span>}
                 </span>
+                {details(el) && <span className={styles.rowDetails}>{details(el)}</span>}
               </li>
             ))}
           </ul>
@@ -227,8 +247,8 @@ function Revision({
 
       {i.assumptions.length > 0 && (
         <>
-          <Caption1 className={shell.fieldLabel}>{t('interp.assumptions')}</Caption1>
-          <ul className={styles.list} data-testid="interp-assumptions">
+          <span className={styles.caption}>{t('interp.assumptions')}</span>
+          <ul className={styles.bullets} data-testid="interp-assumptions">
             {i.assumptions.map((line) => (
               <li key={line}>
                 <Text size={200}>{line}</Text>
@@ -240,8 +260,8 @@ function Revision({
 
       {i.plan.length > 0 && (
         <>
-          <Caption1 className={shell.fieldLabel}>{t('interp.plan')}</Caption1>
-          <ol className={styles.list} data-testid="interp-plan">
+          <span className={styles.caption}>{t('interp.plan')}</span>
+          <ol className={styles.bullets} data-testid="interp-plan">
             {i.plan.map((line) => (
               <li key={line}>
                 <Text size={200}>{line}</Text>
@@ -253,7 +273,7 @@ function Revision({
 
       {i.questions.length > 0 && (
         <>
-          <Caption1 className={shell.fieldLabel}>{t('interp.questions')}</Caption1>
+          <span className={styles.caption}>{t('interp.questions')}</span>
           {i.questions.map((q, k) => (
             // Answers refer to questions by index.
             <div key={k} className={styles.question}>
@@ -286,7 +306,7 @@ function Revision({
 
       {!done && !rejected && (
         <>
-          <Caption1 className={shell.fieldLabel}>{t('interp.note')}</Caption1>
+          <span className={styles.caption}>{t('interp.note')}</span>
           <Textarea size="small" resize="vertical" value={note} placeholder={t('interp.notePlaceholder')} onChange={(_e, d) => setNote(d.value)} data-testid="interp-note" />
           <div className={styles.actions}>
             <Button size="small" appearance="primary" icon={<Checkmark16Regular />} disabled={busy} onClick={() => void respond('confirmed')} data-testid="interp-confirm">

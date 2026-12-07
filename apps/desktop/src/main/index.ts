@@ -34,7 +34,7 @@ function createWindow(theme: 'dark' | 'light'): BrowserWindow {
     minHeight: 640,
     show: false,
     title: 'Aulve',
-    backgroundColor: theme === 'dark' ? '#1f1f1f' : '#fafafa',
+    backgroundColor: theme === 'dark' ? '#141414' : '#f5f5f5',
     autoHideMenuBar: true,
     // macOS takes the icon from the app bundle; Windows and Linux need it on the window.
     ...(process.platform === 'darwin' ? {} : { icon: windowIcon }),

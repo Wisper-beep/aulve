@@ -1,6 +1,5 @@
-import { Caption1, Tooltip } from '@fluentui/react-components';
-import type { ReactElement, ReactNode } from 'react';
-import { useI18n } from '../i18n';
+import { Caption1 } from '@fluentui/react-components';
+import type { ReactNode } from 'react';
 import { useShellStyles } from '../styles';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -13,13 +12,9 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function ComingSoon({ milestone, children }: { milestone: string; children: ReactElement }) {
-  const { t } = useI18n();
-  return (
-    <Tooltip content={t('cmd.comingIn', { milestone })} relationship="description">
-      {children}
-    </Tooltip>
-  );
+/** Last part of a folder path. */
+export function folderName(dir: string): string {
+  return dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
 }
 
 /** [num, den] seconds -> "12.345 s". */

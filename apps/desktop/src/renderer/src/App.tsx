@@ -2,7 +2,17 @@ import {
   Body1,
   Button,
   Caption1,
+  CounterBadge,
   FluentProvider,
+  Menu,
+  MenuButton,
+  MenuDivider,
+  MenuGroup,
+  MenuGroupHeader,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
@@ -10,12 +20,9 @@ import {
   Spinner,
   Text,
   Toolbar,
-  ToolbarButton,
-  ToolbarDivider,
   ToolbarRadioButton,
   Tooltip,
-  webDarkTheme,
-  webLightTheme,
+  mergeClasses,
 } from '@fluentui/react-components';
 import {
   ArrowUpRight20Regular,
@@ -25,21 +32,18 @@ import {
   Pen20Regular,
   RectangleLandscape20Regular,
   CheckmarkCircle16Filled,
-  DataHistogram20Regular,
   Dismiss16Regular,
   DocumentText20Regular,
   ErrorCircle16Filled,
+  Folder20Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
-  Layer20Regular,
-  Library20Regular,
   LocalLanguage20Regular,
-  Play20Regular,
   Video20Regular,
   WeatherMoon20Regular,
   WeatherSunny20Regular,
 } from '@fluentui/react-icons';
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type Annotation,
   type AnnotationPatch,
@@ -79,16 +83,18 @@ import { McpStatus } from './components/McpPanel';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
-import { ComingSoon } from './components/common';
 import { Inspector, isEngineBusy } from './components/Inspector';
 import { MediaPanel } from './components/MediaPanel';
+import { folderName } from './components/common';
 import { Preview } from './components/Preview';
+import { ResizeHandle, useLayoutSizes } from './components/ResizeHandle';
 import logoUrl from './assets/logo.png';
 import { type InterpMark, TimelineView } from './components/Timeline';
 import { Welcome } from './components/Welcome';
 import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
 import { LocalEdits } from './local-edits';
 import { useShellStyles } from './styles';
+import { darkTheme, lightTheme } from './theme';
 
 const api = window.aulve;
 
@@ -140,6 +146,12 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   /** Side panel: media list or briefs list. */
   const [panel, setPanel] = useState<'media' | 'briefs' | null>('media');
   const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
+  /** Briefs waiting for the person to look at the agent's interpretation. */
+  const awaiting = briefs.briefs.filter((b) => b.status === 'interpreted').length;
+  const [sizes, setSize, resetSize] = useLayoutSizes();
+  // The side columns keep the sizes the person chose, but shrink on small windows so the preview keeps about 440px.
+  const panelWidth = `min(${sizes.panel}px, max(180px, calc(100vw - 868px)))`;
+  const inspectorWidth = `min(${sizes.inspector}px, max(280px, calc(100vw - 488px - ${project && panel ? panelWidth : '0px'})))`;
   const [activeBriefId, setActiveBriefId] = useState<string | null>(null);
   const activeBriefIdRef = useRef(activeBriefId);
   activeBriefIdRef.current = activeBriefId;
@@ -614,217 +626,225 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
   return (
     <I18nContext.Provider value={i18n}>
-      <FluentProvider theme={settings.theme === 'dark' ? webDarkTheme : webLightTheme} style={{ height: '100%' }}>
+      <FluentProvider theme={settings.theme === 'dark' ? darkTheme : lightTheme} style={{ height: '100%' }}>
         <div className={styles.shell}>
           <header className={styles.cmd}>
-            <img src={logoUrl} alt="" width={20} height={20} className={styles.logo} />
+            <img src={logoUrl} alt="" width={22} height={22} className={styles.logo} />
             <Text className={styles.brand}>Aulve</Text>
-            {project && <Text className={styles.projectName}>{project.manifest.name}</Text>}
-            <Toolbar size="small">
-              <ToolbarButton icon={<FolderAdd20Regular />} onClick={() => void handleProjectResult(api.project.createInteractive())}>
-                {t('cmd.newProject')}
-              </ToolbarButton>
-              <ToolbarButton icon={<FolderOpen20Regular />} onClick={() => void handleProjectResult(api.project.openInteractive())}>
-                {t('cmd.openProject')}
-              </ToolbarButton>
-              <ToolbarDivider />
-              <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
-                <ToolbarButton icon={<Bot20Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && openComposer()} data-testid="cmd-send-to-agent">
-                  {t('cmd.sendToAgent')}
-                </ToolbarButton>
-              </Tooltip>
-              <ComingSoon milestone="M3">
-                <ToolbarButton icon={<Play20Regular />} disabledFocusable>
-                  {t('cmd.render')}
-                </ToolbarButton>
-              </ComingSoon>
-            </Toolbar>
+            <span className={styles.cmdSlash}>/</span>
+            <ProjectMenu project={project} recent={settings.recentProjects} onResult={handleProjectResult} />
             <div className={styles.spacer} />
-            <Toolbar size="small">
-              <ToolbarButton icon={<LocalLanguage20Regular />} onClick={() => void toggleLanguage()}>
-                {t('cmd.language')}
-              </ToolbarButton>
-              <Tooltip content={settings.theme === 'dark' ? t('cmd.themeLight') : t('cmd.themeDark')} relationship="label">
-                <ToolbarButton icon={settings.theme === 'dark' ? <WeatherSunny20Regular /> : <WeatherMoon20Regular />} onClick={() => void toggleTheme()} />
-              </Tooltip>
-            </Toolbar>
+            <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
+              <Button appearance="primary" size="small" icon={<Bot20Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && openComposer()} data-testid="cmd-send-to-agent">
+                {t('cmd.sendToAgent')}
+                <span className={styles.kbd}>Ctrl+Enter</span>
+              </Button>
+            </Tooltip>
+            <span className={styles.cmdDivider} />
+            <Tooltip content={t('cmd.language')} relationship="label">
+              <Button appearance="subtle" size="small" icon={<LocalLanguage20Regular />} onClick={() => void toggleLanguage()} data-testid="cmd-language" />
+            </Tooltip>
+            <Tooltip content={settings.theme === 'dark' ? t('cmd.themeLight') : t('cmd.themeDark')} relationship="label">
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={settings.theme === 'dark' ? <WeatherSunny20Regular /> : <WeatherMoon20Regular />}
+                onClick={() => void toggleTheme()}
+                data-testid="cmd-theme"
+              />
+            </Tooltip>
           </header>
 
           <nav className={styles.nav}>
-            <Tooltip content={t('nav.media')} relationship="label" positioning="after">
-              <Button
-                appearance={panel === 'media' && project ? 'secondary' : 'subtle'}
-                size="large"
-                icon={<Video20Regular />}
-                disabled={!project}
-                aria-pressed={panel === 'media'}
-                onClick={() => setPanel((p) => (p === 'media' ? null : 'media'))}
-                data-testid="nav-media"
-              />
-            </Tooltip>
-            <Tooltip content={t('nav.briefs')} relationship="label" positioning="after">
-              <Button
-                appearance={panel === 'briefs' && project ? 'secondary' : 'subtle'}
-                size="large"
-                icon={<DocumentText20Regular />}
-                disabled={!project}
-                aria-pressed={panel === 'briefs'}
-                onClick={() => setPanel((p) => (p === 'briefs' ? null : 'briefs'))}
-                data-testid="nav-briefs"
-              />
-            </Tooltip>
-            <NavItem icon={<Layer20Regular />} label="nav.templates" milestone="M3" />
-            <NavItem icon={<Library20Regular />} label="nav.references" milestone="M3" />
-            <NavItem icon={<DataHistogram20Regular />} label="nav.analysis" milestone="M2" />
+            <NavButton
+              icon={<Video20Regular />}
+              label={t('nav.media')}
+              active={panel === 'media' && project !== null}
+              disabled={!project}
+              onClick={() => setPanel((p) => (p === 'media' ? null : 'media'))}
+              testId="nav-media"
+            />
+            <NavButton
+              icon={<DocumentText20Regular />}
+              label={awaiting > 0 ? `${t('nav.briefs')} · ${t('nav.awaiting', { n: String(awaiting) })}` : t('nav.briefs')}
+              active={panel === 'briefs' && project !== null}
+              disabled={!project}
+              onClick={() => setPanel((p) => (p === 'briefs' ? null : 'briefs'))}
+              testId="nav-briefs"
+              badge={project && awaiting > 0 ? <CounterBadge count={awaiting} size="small" color="brand" className={styles.navBadge} data-testid="nav-briefs-awaiting" /> : null}
+            />
           </nav>
 
-          {project && panel === 'media' && (
-            <div className={styles.panel}>
-              <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onDropFiles={(p) => void importDropped(p)} />
-              {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
-            </div>
-          )}
-          {project && panel === 'briefs' && (
-            <div className={styles.panel}>
-              <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
+          {project && panel !== null && (
+            <div className={styles.panel} style={{ width: panelWidth }}>
+              {panel === 'media' ? (
+                <>
+                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onDropFiles={(p) => void importDropped(p)} />
+                  {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
+                </>
+              ) : (
+                <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
+              )}
+              <ResizeHandle edge="right" value={sizes.panel} onChange={(v) => setSize('panel', v)} onReset={() => resetSize('panel')} label={t('layout.resizePanel')} />
             </div>
           )}
 
           <main className={styles.main}>
-            {project && active && timeline ? (
-              <Preview
-                item={active}
-                timelineFile={timeline}
-                frame={frame}
-                playing={playing}
-                onFrame={setFrame}
-                onPlayingChange={setPlaying}
-                headerExtra={
-                  <>
-                    <span className={styles.spacer} />
-                    <Toolbar size="small" checkedValues={{ tool: [tool] }} onCheckedValueChange={(_e, d) => d.checkedItems[0] && setTool(d.checkedItems[0] as Tool)} aria-label={t('ann.title')}>
-                      {TOOLS.map(([name, icon, label]) => (
-                        <Tooltip key={name} content={t(label)} relationship="label">
-                          <ToolbarRadioButton name="tool" value={name} icon={icon} appearance="subtle" data-testid={`tool-${name}`} />
-                        </Tooltip>
-                      ))}
-                    </Toolbar>
-                  </>
-                }
-                renderOverlay={(rect) => (
-                  <AnnotationLayer
-                    rect={rect}
-                    items={visible}
-                    selectedId={selectedAnn}
-                    tool={tool}
-                    interactive={!playing}
-                    onSelect={setSelectedAnn}
-                    onCreate={onDraw}
-                    onGeometry={(id, geometry) => void patchAnnotation(id, { geometry })}
-                  />
-                )}
-              />
-            ) : (
-              <section className={styles.pane}>
-                <div className={styles.paneHeader}>
-                  <Caption1>{t('preview.title')}</Caption1>
-                </div>
-                <div className={styles.paneBody}>
-                  {!project ? (
-                    <Welcome settings={settings} onResult={handleProjectResult} onSettings={onSettings} />
-                  ) : active?.summary && !active.summary.hasVideo ? (
-                    <Body1>{t('preview.audioOnly')}</Body1>
-                  ) : (
-                    <Body1>{t('preview.noMedia')}</Body1>
+            <div className={styles.mainTop}>
+              {project && active && timeline ? (
+                <Preview
+                  item={active}
+                  timelineFile={timeline}
+                  frame={frame}
+                  playing={playing}
+                  onFrame={setFrame}
+                  onPlayingChange={setPlaying}
+                  headerExtra={
+                    <>
+                      <span className={styles.spacer} />
+                      <Toolbar
+                        size="small"
+                        className={styles.headerGroup}
+                        checkedValues={{ tool: [tool] }}
+                        onCheckedValueChange={(_e, d) => d.checkedItems[0] && setTool(d.checkedItems[0] as Tool)}
+                        aria-label={t('ann.title')}
+                      >
+                        {TOOLS.map(([name, icon, label]) => (
+                          <Tooltip key={name} content={t(label)} relationship="label">
+                            <ToolbarRadioButton name="tool" value={name} icon={icon} appearance="subtle" data-testid={`tool-${name}`} />
+                          </Tooltip>
+                        ))}
+                      </Toolbar>
+                    </>
+                  }
+                  renderOverlay={(rect) => (
+                    <AnnotationLayer
+                      rect={rect}
+                      items={visible}
+                      selectedId={selectedAnn}
+                      tool={tool}
+                      interactive={!playing}
+                      onSelect={setSelectedAnn}
+                      onCreate={onDraw}
+                      onGeometry={(id, geometry) => void patchAnnotation(id, { geometry })}
+                    />
                   )}
-                </div>
-              </section>
-            )}
-            {project && active && timeline ? (
-              <TimelineView
-                mediaId={active.ref.id}
-                timelineFile={timeline}
-                peaks={peaks}
-                frame={frame}
-                playing={playing}
-                selection={selection}
-                onFrame={(f) => {
-                  setPlaying(false);
-                  setFrame(f);
-                }}
-                onSelection={setSelection}
-                annotations={resolved}
-                selectedAnnotation={selectedAnn}
-                onSelectAnnotation={selectAnnotation}
-                interpretation={interpMarks}
-                focusedInterp={interpFocus}
-                onSelectInterpretation={(m) => {
-                  setInterpFocus(m.index);
-                  setPlaying(false);
-                  setFrame(m.start);
-                }}
-              />
-            ) : (
-              <section className={styles.pane}>
-                <div className={styles.paneHeader}>
-                  <Caption1>{t('timeline.title')}</Caption1>
-                </div>
-                <div className={styles.paneBody}>
-                  <Body1>{project ? t('timeline.noMedia') : t('timeline.placeholder')}</Body1>
-                </div>
-              </section>
+                />
+              ) : (
+                <section className={styles.pane}>
+                  {project && (
+                    <div className={styles.paneHeader}>
+                      <Caption1>{t('preview.title')}</Caption1>
+                    </div>
+                  )}
+                  <div className={styles.paneBody}>
+                    {!project ? (
+                      <Welcome settings={settings} onResult={handleProjectResult} onSettings={onSettings} />
+                    ) : active?.summary && !active.summary.hasVideo ? (
+                      <Body1>{t('preview.audioOnly')}</Body1>
+                    ) : (
+                      <EmptyHint icon={<Video20Regular />} text={t('preview.noMedia')} />
+                    )}
+                  </div>
+                </section>
+              )}
+            </div>
+            {project && (
+              <div className={styles.mainBottom} style={{ height: `min(${sizes.timeline}px, calc(100vh - 300px))` }}>
+                <ResizeHandle edge="top" value={sizes.timeline} onChange={(v) => setSize('timeline', v)} onReset={() => resetSize('timeline')} label={t('layout.resizeTimeline')} />
+                {active && timeline ? (
+                  <TimelineView
+                    mediaId={active.ref.id}
+                    timelineFile={timeline}
+                    peaks={peaks}
+                    frame={frame}
+                    playing={playing}
+                    selection={selection}
+                    onFrame={(f) => {
+                      setPlaying(false);
+                      setFrame(f);
+                    }}
+                    onSelection={setSelection}
+                    annotations={resolved}
+                    selectedAnnotation={selectedAnn}
+                    onSelectAnnotation={selectAnnotation}
+                    interpretation={interpMarks}
+                    focusedInterp={interpFocus}
+                    theme={settings.theme}
+                    onSelectInterpretation={(m) => {
+                      setInterpFocus(m.index);
+                      setPlaying(false);
+                      setFrame(m.start);
+                    }}
+                  />
+                ) : (
+                  <section className={styles.pane}>
+                    <div className={styles.paneHeader}>
+                      <Caption1>{t('timeline.title')}</Caption1>
+                    </div>
+                    <div className={styles.paneBody}>
+                      <Body1>{t('timeline.noMedia')}</Body1>
+                    </div>
+                  </section>
+                )}
+              </div>
             )}
           </main>
 
-          <Inspector
-            project={project}
-            media={active}
-            engine={engine}
-            logs={logs}
-            top={
-              panel === 'briefs' && activeBrief ? (
-                <BriefView
-                  brief={activeBrief}
-                  annotations={allAnnotations}
-                  onEdit={() => openComposer(activeBrief)}
-                  onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
-                  onMarkDone={() => void setBriefStatus(activeBrief.id, 'done')}
-                  onReopen={() => void setBriefStatus(activeBrief.id, activeBrief.sent_at ? 'sent' : 'draft')}
-                  onOpenAnnotation={openAnnotation}
-                >
-                  <InterpretationCard
-                    briefId={activeBrief.id}
-                    briefStatus={activeBrief.status}
-                    interpretation={openInterp?.value ?? null}
-                    error={openInterp?.error}
-                    rejected={openInterp?.rejected}
-                    relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(activeBrief.id)}`}
-                    focused={interpFocus}
-                    onRespond={(feedback) => respondToInterp(activeBrief.id, feedback)}
-                    onJump={(index, el) => {
-                      setInterpFocus(index);
-                      if (el.media && el.frames) goTo({ media: el.media, frame: el.frames[0] });
-                    }}
+          {/* Without a project the welcome page takes the room, unless the engine needs explaining. */}
+          {(project || engine.phase === 'error') && (
+            <Inspector
+              project={project}
+              media={active}
+              engine={engine}
+              logs={logs}
+              width={inspectorWidth}
+              handle={<ResizeHandle edge="left" value={sizes.inspector} onChange={(v) => setSize('inspector', v)} onReset={() => resetSize('inspector')} label={t('layout.resizeInspector')} />}
+              top={
+                panel === 'briefs' && activeBrief ? (
+                  <BriefView
+                    brief={activeBrief}
+                    annotations={allAnnotations}
+                    onEdit={() => openComposer(activeBrief)}
+                    onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
+                    onMarkDone={() => void setBriefStatus(activeBrief.id, 'done')}
+                    onReopen={() => void setBriefStatus(activeBrief.id, activeBrief.sent_at ? 'sent' : 'draft')}
+                    onOpenAnnotation={openAnnotation}
+                  >
+                    <InterpretationCard
+                      briefId={activeBrief.id}
+                      briefStatus={activeBrief.status}
+                      interpretation={openInterp?.value ?? null}
+                      error={openInterp?.error}
+                      rejected={openInterp?.rejected}
+                      relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(activeBrief.id)}`}
+                      focused={interpFocus}
+                      onRespond={(feedback) => respondToInterp(activeBrief.id, feedback)}
+                      onJump={(index, el) => {
+                        setInterpFocus(index);
+                        if (el.media && el.frames) goTo({ media: el.media, frame: el.frames[0] });
+                      }}
+                    />
+                  </BriefView>
+                ) : active && frameTimeline ? (
+                  <AnnotationPanel
+                    mediaId={active.ref.id}
+                    items={resolved}
+                    selectedId={selectedAnn}
+                    noteFocus={noteFocus}
+                    onNoteFocused={() => setNoteFocus(null)}
+                    hasSelection={sel !== null}
+                    onSelect={selectAnnotation}
+                    onAddRange={addRange}
+                    onAddComment={addComment}
+                    onPatch={(id, patch) => void patchAnnotation(id, patch)}
+                    onRetime={retime}
+                    onDelete={(id) => void deleteAnnotation(id)}
                   />
-                </BriefView>
-              ) : active && frameTimeline ? (
-                <AnnotationPanel
-                  mediaId={active.ref.id}
-                  items={resolved}
-                  selectedId={selectedAnn}
-                  noteFocus={noteFocus}
-                  onNoteFocused={() => setNoteFocus(null)}
-                  hasSelection={sel !== null}
-                  onSelect={selectAnnotation}
-                  onAddRange={addRange}
-                  onAddComment={addComment}
-                  onPatch={(id, patch) => void patchAnnotation(id, patch)}
-                  onRetime={retime}
-                  onDelete={(id) => void deleteAnnotation(id)}
-                />
-              ) : null
-            }
-          />
+                ) : null
+              }
+            />
+          )}
 
           <footer className={styles.status}>
             <EngineStatus engine={engine} />
@@ -871,12 +891,94 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   );
 }
 
-function NavItem({ icon, label, milestone }: { icon: ReactElement; label: MessageKey; milestone: string }) {
-  const { t } = useI18n();
+function NavButton({
+  icon,
+  label,
+  active,
+  disabled,
+  onClick,
+  testId,
+  badge,
+}: {
+  icon: ReactElement;
+  label: string;
+  active: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  testId: string;
+  badge?: ReactNode;
+}) {
+  const styles = useShellStyles();
   return (
-    <Tooltip content={`${t(label)} · ${t('cmd.comingIn', { milestone })}`} relationship="label" positioning="after">
-      <Button appearance="subtle" size="large" icon={icon} disabledFocusable />
-    </Tooltip>
+    <div className={mergeClasses(styles.navSlot, active && styles.navSlotActive)}>
+      <Tooltip content={label} relationship="label" positioning="after">
+        <Button
+          appearance="subtle"
+          size="large"
+          icon={icon}
+          disabled={disabled}
+          aria-pressed={active}
+          className={mergeClasses(styles.navButton, active && styles.navActive)}
+          onClick={onClick}
+          data-testid={testId}
+        />
+      </Tooltip>
+      {badge}
+    </div>
+  );
+}
+
+/** The open project's name; its menu creates, opens and reveals projects. */
+function ProjectMenu({ project, recent, onResult }: { project: OpenProject | null; recent: string[]; onResult: (p: Promise<Result<OpenProject> | null>) => Promise<void> }) {
+  const styles = useShellStyles();
+  const { t } = useI18n();
+  const others = recent.filter((dir) => dir !== project?.dir).slice(0, 6);
+  return (
+    <Menu positioning="below-start">
+      <MenuTrigger disableButtonEnhancement>
+        <MenuButton appearance="subtle" size="small" icon={<Folder20Regular />} className={styles.projectButton} data-testid="project-menu">
+          <span className={styles.projectName}>{project ? project.manifest.name : t('cmd.project')}</span>
+        </MenuButton>
+      </MenuTrigger>
+      <MenuPopover>
+        <MenuList>
+          <MenuItem icon={<FolderAdd20Regular />} onClick={() => void onResult(api.project.createInteractive())}>
+            {t('cmd.newProject')}
+          </MenuItem>
+          <MenuItem icon={<FolderOpen20Regular />} onClick={() => void onResult(api.project.openInteractive())}>
+            {t('cmd.openProject')}
+          </MenuItem>
+          {project && (
+            <MenuItem icon={<Folder20Regular />} onClick={() => void api.project.reveal(project.dir)}>
+              {t('inspector.reveal')}
+            </MenuItem>
+          )}
+          {others.length > 0 && (
+            <>
+              <MenuDivider />
+              <MenuGroup>
+                <MenuGroupHeader>{t('welcome.recent')}</MenuGroupHeader>
+                {others.map((dir) => (
+                  <MenuItem key={dir} title={dir} onClick={() => void onResult(api.project.open(dir))}>
+                    {folderName(dir)}
+                  </MenuItem>
+                ))}
+              </MenuGroup>
+            </>
+          )}
+        </MenuList>
+      </MenuPopover>
+    </Menu>
+  );
+}
+
+function EmptyHint({ icon, text }: { icon: ReactElement; text: string }) {
+  const styles = useShellStyles();
+  return (
+    <div className={styles.empty} style={{ border: 'none' }}>
+      <span className={styles.emptyIcon}>{icon}</span>
+      <Body1>{text}</Body1>
+    </div>
   );
 }
 
