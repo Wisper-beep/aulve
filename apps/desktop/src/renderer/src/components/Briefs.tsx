@@ -4,6 +4,7 @@
 import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { Add16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus } from '@aulve/core';
+import type { ReactNode } from 'react';
 import type { Annotation, Brief, BriefListing } from '../../../shared/api';
 import { kindKey, markColor, shortId } from '../annotations';
 import { type MessageKey, useI18n } from '../i18n';
@@ -117,6 +118,7 @@ export function BriefView({
   onSend,
   onMarkDone,
   onOpenAnnotation,
+  children,
 }: {
   brief: Brief;
   /** Annotations of the whole project, to show the referenced ones. */
@@ -125,6 +127,8 @@ export function BriefView({
   onSend: () => void;
   onMarkDone: () => void;
   onOpenAnnotation: (a: Annotation) => void;
+  /** The agent's interpretation, shown under the actions. */
+  children?: ReactNode;
 }) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -170,6 +174,7 @@ export function BriefView({
           </Button>
         )}
       </div>
+      {children}
       <div className={shell.fields}>
         <span className={shell.fieldLabel}>{t('brief.field.goal')}</span>
         <span>{t(`brief.goal.${brief.goal}` as MessageKey)}</span>

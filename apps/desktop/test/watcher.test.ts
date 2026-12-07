@@ -18,7 +18,7 @@ const until = async (ok: () => boolean, ms = 3000) => {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'aulve 监听 '));
   events.length = 0;
-  watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b') }, 150);
+  watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b'), interpretations: (id) => events.push(`i:${id}`) }, 150);
 });
 
 afterEach(async () => {
@@ -36,8 +36,16 @@ describe('project watcher', () => {
     expect(events.filter((e) => e.startsWith('a:')).every((e) => e === 'a:m2' || e === 'a:null')).toBe(true);
   });
 
-  it('ignores files that are not briefs or annotations', async () => {
+  it('reports interpretation files by brief id', async () => {
+    await writeTextAtomic(join(dir, 'interpretations', 'b-0003.interp.json'), '{}');
+    expect(await until(() => events.some((e) => e.startsWith('i:')))).toBe(true);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(events.every((e) => e === 'i:b-0003' || e === 'i:null')).toBe(true);
+  });
+
+  it('ignores files that are not briefs, annotations or interpretations', async () => {
     await writeFile(join(dir, 'briefs', 'notes.txt'), 'x');
+    await writeFile(join(dir, 'interpretations', 'b-0001.interp.json.9.cd.tmp'), 'x');
     await writeFile(join(dir, 'annotations', 'm1.annotations.json.123.ab.tmp'), 'x');
     await new Promise((r) => setTimeout(r, 600));
     expect(events).toEqual([]);

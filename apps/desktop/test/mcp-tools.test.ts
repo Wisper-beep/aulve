@@ -9,7 +9,8 @@ import type { MediaItem, OpenProject, UiState } from '../src/shared/api.js';
 import { EMPTY_UI } from '../src/main/ui-state.js';
 import { type McpBackend, createAulveMcpServer } from '../src/main/mcp/tools.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
-import { createBrief, markBriefSent } from '../src/main/project/brief-store.js';
+import { createBrief, getBrief, markBriefSent } from '../src/main/project/brief-store.js';
+import { writeFeedback } from '../src/main/project/interpretation-store.js';
 import { createProject, writeManifest } from '../src/main/project/project-store.js';
 
 let base: string;
@@ -37,9 +38,11 @@ function backend(): McpBackend {
     listMedia: async (p) =>
       p.manifest.media.map((ref): MediaItem => ({ ref, absPath: join(p.dir, ref.path), status: 'ok', summary: { fingerprint: `fp-${ref.id}`, format: 'webm', duration: [3, 1], hasVideo: true, hasAudio: true, width: 320, height: 180, frameCount: 90, nominalFps: [30, 1], vfr: false } })),
     importMedia: async () => ({ added: [], duplicates: [], failed: [] }),
+    agentName: () => 'test-agent',
     changed: {
       annotations: (id) => changes.push(`annotations:${id}`),
       briefs: () => changes.push('briefs'),
+      interpretation: (id) => changes.push(`interpretation:${id}`),
       project: () => changes.push('project'),
     },
   };
@@ -82,6 +85,7 @@ describe('MCP tools', () => {
       'aulve_add_annotation',
       'aulve_get_active_brief',
       'aulve_get_brief',
+      'aulve_get_interpretation_feedback',
       'aulve_get_selection',
       'aulve_import_media',
       'aulve_list_annotations',
@@ -90,6 +94,7 @@ describe('MCP tools', () => {
       'aulve_project_info',
       'aulve_resolve_address',
       'aulve_update_brief_status',
+      'aulve_write_interpretation',
     ]);
     expect(tools.find((t) => t.name === 'aulve_list_media')?.annotations?.readOnlyHint).toBe(true);
     expect(client.getInstructions()).toContain('keep');
@@ -164,6 +169,62 @@ describe('MCP tools', () => {
     expect(changes).toContain('briefs');
     expect(await callError('aulve_update_brief_status', { id: 'b-0001', status: 'confirmed' })).toMatch(/invalid|Invalid/);
     expect(await callError('aulve_get_brief', { id: 'b-0042' })).toMatch(/^E_UNKNOWN_BRIEF/);
+  });
+
+  it('writes an interpretation, waits for the person and reports their answers', async () => {
+    await createBrief(project!, { title: '推镜头', goal: 'replicate', sources: [{ media: 'm1', range: '1s..2s' }] }, opts);
+    await markBriefSent(project!, 'b-0001', opts);
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'no_interpretation' });
+
+    const written = await call<{ interpretation: Record<string, unknown>; brief_status: string; next: string }>('aulve_write_interpretation', {
+      brief: 'b-0001',
+      summary: '0.8 s 推近到 1.2×',
+      elements: [{ kind: 'camera_path', at: '1s..1s24f', from: { scale: 1 }, to: { scale: 1.2 }, easing: 'ease-out', extra: 'kept' }],
+      questions: ['逐字出现吗？', '保留配色吗？'],
+    });
+    expect(written.interpretation).toMatchObject({ revision: 1, agent: 'test-agent', elements: [{ media: 'm1', at: '01s00f..01s24f', frames: [30, 54], extra: 'kept' }] });
+    expect(written.brief_status).toBe('interpreted');
+    expect(written.next).toContain('aulve_get_interpretation_feedback');
+    expect(changes).toEqual(['interpretation:b-0001', 'briefs']);
+    expect(await call('aulve_get_brief', { id: 'b-0001' })).toMatchObject({ interpretation: { revision: 1, summary: '0.8 s 推近到 1.2×', feedback: null } });
+
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'waiting', revision: 1, questions: ['逐字出现吗？', '保留配色吗？'] });
+
+    // The person answers while the agent waits.
+    const started = Date.now();
+    const waiting = call<Record<string, unknown>>('aulve_get_interpretation_feedback', { brief: 'b-0001', wait_seconds: 10 });
+    await new Promise((r) => setTimeout(r, 300));
+    await writeFeedback(project!, 'b-0001', { revision: 1, decision: 'revise', note: '慢一点', answers: [{ question: 1, text: '保留' }] });
+    const fb = await waiting;
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(fb).toMatchObject({
+      status: 'answered',
+      decision: 'revise',
+      note: '慢一点',
+      brief_status: 'sent',
+      answers: [{ question: 1, question_text: '保留配色吗？', answer: '保留' }],
+      unanswered_questions: ['逐字出现吗？'],
+    });
+    expect(fb.next).toContain('revision 2');
+
+    const second = await call<{ interpretation: { revision: number; history: unknown[] } }>('aulve_write_interpretation', { brief: 'b-0001', summary: '1.2 s 推近到 1.2×' });
+    expect(second.interpretation.revision).toBe(2);
+    expect(second.interpretation.history).toHaveLength(1);
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'waiting', revision: 2 });
+    await writeFeedback(project!, 'b-0001', { revision: 2, decision: 'confirmed' });
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'answered', decision: 'confirmed', brief_status: 'confirmed' });
+    expect((await getBrief(project!, 'b-0001')).status).toBe('confirmed');
+  });
+
+  it('gives up waiting after wait_seconds and explains bad interpretations', async () => {
+    await createBrief(project!, { title: '推镜头', goal: 'replicate', sources: [{ media: 'm1', range: '1s..2s' }] }, opts);
+    await call('aulve_write_interpretation', { brief: 'b-0001', summary: 'x' });
+    const started = Date.now();
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001', wait_seconds: 0.5 })).toMatchObject({ status: 'waiting' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(450);
+    expect(await callError('aulve_write_interpretation', { brief: 'b-0001', summary: 'x', elements: [{ kind: 'marker', at: '9s' }] })).toMatch(/^E_BAD_INTERPRETATION: elements\[0\]/);
+    expect(await callError('aulve_write_interpretation', { brief: 'b-0042', summary: 'x' })).toMatch(/^E_UNKNOWN_BRIEF/);
+    expect(await callError('aulve_get_interpretation_feedback', { brief: 'b-0001', wait_seconds: 120 })).toMatch(/50/);
   });
 
   it('says when no project is open', async () => {

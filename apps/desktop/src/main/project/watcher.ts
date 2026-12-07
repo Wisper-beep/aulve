@@ -1,15 +1,17 @@
 /**
- * Watches a project's annotations/ and briefs/ folders so that files an agent
- * writes directly show up in the window (docs/01-DESIGN.md section 8.2, item 5).
+ * Watches a project's annotations/, briefs/ and interpretations/ folders so that
+ * files an agent writes directly show up in the window (docs/01-DESIGN.md
+ * section 8.2, item 5).
  * Plain Node. The app's own writes notify the window directly; the watcher
  * catches the rest, debounced.
  */
 import { type FSWatcher, mkdirSync, watch } from 'node:fs';
 import { join } from 'node:path';
-import { ANNOTATIONS_DIR, BRIEFS_DIR } from '@aulve/core';
+import { ANNOTATIONS_DIR, BRIEFS_DIR, INTERPRETATIONS_DIR } from '@aulve/core';
 
 const ANNOTATIONS_SUFFIX = '.annotations.json';
 const BRIEF_SUFFIX = '.brief.json';
+const INTERP_SUFFIX = '.interp.json';
 
 export interface ProjectWatcher {
   close(): void;
@@ -19,6 +21,8 @@ export interface WatchCallbacks {
   /** `null` when the platform did not say which file changed. */
   annotations(mediaId: string | null): void;
   briefs(): void;
+  /** `null` when the platform did not say which file changed. */
+  interpretations(briefId: string | null): void;
 }
 
 export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120): ProjectWatcher {
@@ -55,6 +59,11 @@ export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120):
   watchFolder(BRIEFS_DIR, (file) => {
     if (file !== null && !file.endsWith(BRIEF_SUFFIX)) return;
     later('b', () => on.briefs());
+  });
+  watchFolder(INTERPRETATIONS_DIR, (file) => {
+    if (file !== null && !file.endsWith(INTERP_SUFFIX)) return;
+    const briefId = file === null ? null : file.slice(0, -INTERP_SUFFIX.length);
+    later(`i:${briefId}`, () => on.interpretations(briefId));
   });
 
   return {

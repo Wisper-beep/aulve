@@ -1,8 +1,8 @@
 /**
  * The Aulve MCP tools (docs/01-DESIGN.md section 8.3), M1 subset: project,
- * media, selection, frame addresses, annotations and briefs. The interpretation
- * tools come with step 7. Plain Node: app state comes from the backend, so the
- * tools are tested without Electron.
+ * media, selection, frame addresses, annotations, briefs and interpretations.
+ * Plain Node: app state comes from the backend, so the tools are tested
+ * without Electron.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -12,6 +12,8 @@ import {
   AulveError,
   type Brief,
   FOCUS_TAGS,
+  INTERP_ELEMENT_KINDS,
+  type Interpretation,
   type Timeline,
   type TimelineSpec,
   briefGuidance,
@@ -28,6 +30,7 @@ import { z } from 'zod';
 import type { ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs, updateBrief } from '../project/brief-store.js';
+import { getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
 
 /** What the tools need from the app. */
 export interface McpBackend {
@@ -38,15 +41,18 @@ export interface McpBackend {
   timeline(project: OpenProject, mediaId: string): Promise<TimelineSpec>;
   listMedia(project: OpenProject): Promise<MediaItem[]>;
   importMedia(project: OpenProject, paths: string[], mode: ImportMode): Promise<ImportReport>;
+  /** Name of the MCP client that last connected, recorded as the interpretation's author. */
+  agentName(): string | undefined;
   /** Tell the window that files changed (the file watcher also notices, but later). */
-  changed: { annotations(mediaId: string): void; briefs(): void; project(): void };
+  changed: { annotations(mediaId: string): void; briefs(): void; interpretation(briefId: string): void; project(): void };
 }
 
 export const SERVER_INSTRUCTIONS = [
   'Aulve is a desktop workbench where a person marks up video: timeline selections, annotations drawn on frames, focus tags, keep/change marks. They pack this into briefs for you.',
   'Start with aulve_get_active_brief (the brief the person is looking at, or the latest one sent) or aulve_get_selection (what is selected in the app right now).',
   'Times are Aulve frame addresses; aulve_project_info explains them and aulve_resolve_address converts one to frames and seconds.',
-  'Annotations listed in a brief\'s "keep" must not change. Before acting on a brief, restate your understanding in a few sentences and wait for the person to confirm.',
+  'Annotations listed in a brief\'s "keep" must not change.',
+  'Before acting on a brief, write your understanding with aulve_write_interpretation; the person sees it in the app (times on the timeline) and confirms, answers your questions or asks for changes. Read that with aulve_get_interpretation_feedback and act only once they have confirmed.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -62,7 +68,7 @@ const LAYOUT = {
   'media/': 'media copied into the project (linked media stay where they are)',
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
   'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1)',
-  'interpretations/': 'agent interpretations of briefs (coming next)',
+  'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation',
   'analysis/': 'analysis results (rebuildable)',
   '.aulve/': 'app cache; do not edit',
 };
@@ -134,7 +140,14 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     const ids = new Set([...brief.annotations, ...brief.keep]);
     const annotations = await Promise.all((await listAnnotations(p)).filter((a) => ids.has(a.id)).map((a) => withSpan(p, a)));
     const guidance = briefGuidance(brief, { language: b.language(), projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
-    return { brief, path: briefPath(p.dir, brief.id), annotations, guidance };
+    let interpretation: unknown = null;
+    try {
+      const i = await getInterpretation(p, brief.id);
+      if (i) interpretation = { revision: i.revision, summary: i.summary, feedback: i.feedback?.revision === i.revision ? i.feedback.decision : null, path: interpretationPath(p.dir, brief.id) };
+    } catch (e) {
+      interpretation = { unreadable: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
+    }
+    return { brief, path: briefPath(p.dir, brief.id), annotations, interpretation, guidance };
   };
 
   server.registerTool(
@@ -408,5 +421,135 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       }),
   );
 
+  server.registerTool(
+    'aulve_write_interpretation',
+    {
+      title: 'Write interpretation',
+      description: [
+        'Before acting on a brief, write back what you understood. The person sees it in Aulve: the text in the brief view and every element with a time on the timeline.',
+        'They confirm it, answer your questions or ask for changes; read that with aulve_get_interpretation_feedback.',
+        'Writing again creates the next revision (earlier ones are kept in history) and asks the person to look again.',
+        'Element kinds: range (a span you will change), marker (a moment, with a label), camera_path (from/to such as {"scale": 1} -> {"scale": 1.2}, plus easing),',
+        'easing (an easing over a span), region (geometry {x,y,w,h} on the picture at a frame), text (text that appears), color (a CSS color), beat_align (what a span snaps to, in beat).',
+      ].join(' '),
+      inputSchema: {
+        brief: z.string().describe('Brief id, e.g. b-0001'),
+        summary: z.string().min(1).max(4000).describe('A few sentences: what you will change and what you will keep'),
+        elements: z
+          .array(
+            z.looseObject({
+              kind: z.enum(INTERP_ELEMENT_KINDS),
+              at: z.string().optional().describe('Frame address or range, e.g. 01s00f..01s24f. An m1@ prefix or "media" picks the media; otherwise the brief\'s first source'),
+              media: z.string().optional(),
+              label: z.string().max(500).optional(),
+              from: z.record(z.string(), z.unknown()).optional().describe('Parameters at the start, e.g. {"scale": 1}'),
+              to: z.record(z.string(), z.unknown()).optional().describe('Parameters at the end, e.g. {"scale": 1.2}'),
+              easing: z.string().max(200).optional().describe('e.g. cubic-bezier(0.22,1,0.36,1) or ease-out'),
+              geometry: z
+                .object({ x: z.number().optional(), y: z.number().optional(), w: z.number().optional(), h: z.number().optional(), points: z.array(z.tuple([z.number(), z.number()])).optional() })
+                .optional()
+                .describe('0-1 relative to the picture, origin top-left'),
+              color: z.string().max(64).optional(),
+              text: z.string().max(4000).optional(),
+              beat: z.string().max(100).optional(),
+            }),
+          )
+          .max(200)
+          .optional()
+          .describe('The concrete changes, each tied to a time where it has one'),
+        assumptions: z.array(z.string()).max(50).optional().describe('Defaults you chose where the brief says nothing'),
+        questions: z.array(z.string()).max(50).optional().describe('What the person should decide; they answer in the app'),
+        plan: z.array(z.string()).max(50).optional().describe('Steps you will take once confirmed'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ brief: id, ...input }) =>
+      run(async () => {
+        const p = requireProject();
+        const agent = b.agentName();
+        const { interpretation, brief } = await writeInterpretation(p, id, input, { ...storeOptions(p), ...(agent && { agent }) });
+        b.changed.interpretation(id);
+        b.changed.briefs();
+        return {
+          interpretation,
+          path: interpretationPath(p.dir, id),
+          brief_status: brief.status,
+          next: `The person now sees revision ${interpretation.revision} in Aulve. Wait for their response with aulve_get_interpretation_feedback (wait_seconds up to ${MAX_WAIT_SECONDS}) before changing anything.`,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_get_interpretation_feedback',
+    {
+      title: 'Get interpretation feedback',
+      description: [
+        'The person\'s response to your latest interpretation of a brief: confirmed, revise (with a note) or rejected, their answers to your questions, and what to do next.',
+        `status is "waiting" until they respond; wait_seconds (up to ${MAX_WAIT_SECONDS}) keeps the call open until then.`,
+      ].join(' '),
+      inputSchema: {
+        brief: z.string().describe('Brief id, e.g. b-0001'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(0).describe('Wait this long for a response before answering "waiting"'),
+      },
+      annotations: READ,
+    },
+    ({ brief: id, wait_seconds }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        const deadline = Date.now() + wait_seconds * 1000;
+        for (;;) {
+          const view = feedbackView(p.dir, await getBrief(p, id), await getInterpretation(p, id));
+          const remaining = deadline - Date.now();
+          if (view.status !== 'waiting' || remaining <= 0 || extra.signal.aborted || b.project()?.dir !== p.dir) return view;
+          await pause(Math.min(FEEDBACK_POLL_MS, remaining), extra.signal);
+        }
+      }),
+  );
+
   return server;
+}
+
+/** Below the 60 s default request timeout of the MCP SDK clients. */
+export const MAX_WAIT_SECONDS = 50;
+const FEEDBACK_POLL_MS = 400;
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+const NEXT_STEP: Record<'confirmed' | 'revise' | 'rejected', (revision: number) => string> = {
+  confirmed: (n) => `The person confirmed revision ${n}. Go ahead; where a question is unanswered, follow your assumptions. When the work is finished, mark the brief done with aulve_update_brief_status.`,
+  revise: (n) => `The person asked for changes to revision ${n}. Address the note and the answers, write revision ${n + 1} with aulve_write_interpretation, and wait for feedback again before changing anything.`,
+  rejected: (n) => `The person rejected revision ${n}. Re-read the brief with aulve_get_brief, ask in the chat if something is unclear, then write a new revision.`,
+};
+
+/** What an agent needs from the feedback on the latest revision. */
+function feedbackView(projectDir: string, brief: Brief, i: Interpretation | null) {
+  const base = { brief: brief.id, brief_status: brief.status };
+  if (!i) return { ...base, status: 'no_interpretation' as const, next: 'Write your understanding with aulve_write_interpretation first.' };
+  const common = { ...base, revision: i.revision, path: interpretationPath(projectDir, brief.id) };
+  const f = i.feedback?.revision === i.revision ? i.feedback : undefined;
+  if (!f) {
+    return { ...common, status: 'waiting' as const, questions: i.questions, next: 'The person has not responded yet. Ask them to review it in Aulve (Briefs panel), or call again with wait_seconds.' };
+  }
+  const answered = new Set(f.answers.map((a) => a.question));
+  return {
+    ...common,
+    status: 'answered' as const,
+    decision: f.decision,
+    note: f.note,
+    answers: f.answers.map((a) => ({ question: a.question, question_text: i.questions[a.question] ?? null, answer: a.text })),
+    unanswered_questions: i.questions.filter((_, k) => !answered.has(k)),
+    edits: f.edits,
+    at: f.at,
+    next: NEXT_STEP[f.decision](i.revision),
+  };
 }

@@ -40,10 +40,41 @@ import {
   WeatherSunny20Regular,
 } from '@fluentui/react-icons';
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type Annotation, type AnnotationPatch, type AulveErrorInfo, GEOMETRY_KINDS, type Geometry, type NewAnnotation, applyAnnotationPatch, createTimeline, formatFrame } from '@aulve/core';
-import type { Brief, BriefListing, EngineState, ImportMode, ImportReport, LogLine, MediaItem, MediaPeaks, MediaTimeline, NewBrief, OpenProject, Result, Selection, Settings, UiState } from '../../shared/api';
+import {
+  type Annotation,
+  type AnnotationPatch,
+  type AulveErrorInfo,
+  GEOMETRY_KINDS,
+  type Geometry,
+  INTERPRETATIONS_DIR,
+  type NewAnnotation,
+  applyAnnotationPatch,
+  createTimeline,
+  formatFrame,
+  interpretationFileName,
+} from '@aulve/core';
+import type {
+  Brief,
+  BriefListing,
+  EngineState,
+  ImportMode,
+  ImportReport,
+  Interpretation,
+  LogLine,
+  MediaItem,
+  MediaPeaks,
+  MediaTimeline,
+  NewBrief,
+  NewFeedback,
+  OpenProject,
+  Result,
+  Selection,
+  Settings,
+  UiState,
+} from '../../shared/api';
 import { BriefComposer, type ComposerInit, type SourceOption } from './components/BriefComposer';
 import { BriefView, BriefsPanel } from './components/Briefs';
+import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
@@ -53,7 +84,7 @@ import { Inspector, isEngineBusy } from './components/Inspector';
 import { MediaPanel } from './components/MediaPanel';
 import { Preview } from './components/Preview';
 import logoUrl from './assets/logo.png';
-import { TimelineView } from './components/Timeline';
+import { type InterpMark, TimelineView } from './components/Timeline';
 import { Welcome } from './components/Welcome';
 import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
 import { useShellStyles } from './styles';
@@ -109,6 +140,12 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [panel, setPanel] = useState<'media' | 'briefs' | null>('media');
   const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
   const [activeBriefId, setActiveBriefId] = useState<string | null>(null);
+  const activeBriefIdRef = useRef(activeBriefId);
+  activeBriefIdRef.current = activeBriefId;
+  /** The agent's interpretation of the open brief. */
+  const [interp, setInterp] = useState<{ briefId: string; value: Interpretation | null; error?: string } | null>(null);
+  /** Interpretation element highlighted from the timeline or the list. */
+  const [interpFocus, setInterpFocus] = useState<number | null>(null);
   const [composer, setComposer] = useState<{ init: ComposerInit; sources: SourceOption[] } | null>(null);
   /** Annotations of every media, for the brief view. */
   const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
@@ -177,6 +214,31 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     if (project && panel === 'briefs') reloadBriefs();
   }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeBrief = briefs.briefs.find((b) => b.id === activeBriefId) ?? null;
+
+  // Interpretation of the open brief, reloaded whenever the agent (or the person) writes it.
+  const reloadInterp = useCallback(
+    (briefId: string) => {
+      void api.interpretations.get(briefId).then((r) => {
+        if (activeBriefIdRef.current !== briefId) return;
+        setInterp(r.ok ? { briefId, value: r.value } : { briefId, value: null, error: t('interp.unreadable', { message: r.error.message }) });
+      });
+    },
+    [t],
+  );
+  useEffect(() => {
+    setInterp(null);
+    setInterpFocus(null);
+    if (project && activeBriefId) reloadInterp(activeBriefId);
+  }, [project?.dir, activeBriefId, reloadInterp]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(
+    () =>
+      api.interpretations.onChanged((briefId) => {
+        const current = activeBriefIdRef.current;
+        if (current && (briefId === null || briefId === current)) reloadInterp(current);
+      }),
+    [reloadInterp],
+  );
+  const openInterp = interp && activeBrief && interp.briefId === activeBrief.id ? interp : null;
   // The brief view lists annotations of any media.
   useEffect(() => {
     if (!project || panel !== 'briefs') return;
@@ -353,10 +415,53 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     if (!r.ok) setNotice(errorNotice(t, r.error));
     reloadBriefs();
   };
-  const openAnnotation = (a: Annotation) => {
-    if (a.media !== activeId) setActiveId(a.media);
-    setSelectedAnn(a.id);
+  const respondToInterp = async (briefId: string, feedback: NewFeedback): Promise<boolean> => {
+    const r = await api.interpretations.respond(briefId, feedback);
+    if (!r.ok) {
+      setNotice(errorNotice(t, r.error));
+      reloadInterp(briefId);
+      return false;
+    }
+    setInterp({ briefId, value: r.value });
+    setNotice(
+      feedback.decision === 'confirmed'
+        ? { intent: 'success', title: t('interp.confirmedTitle', { id: briefId, n: String(feedback.revision) }), body: t('interp.confirmedBody') }
+        : { intent: 'success', title: t('interp.revisedTitle', { id: briefId }) },
+    );
+    reloadBriefs();
+    return true;
   };
+
+  // Going to something on another media waits until that media's timeline has loaded
+  // (switching media resets the frame and the selected annotation).
+  const pendingGo = useRef<{ media: string; frame?: number; annotation?: string } | null>(null);
+  const applyGo = (g: { frame?: number; annotation?: string }, count: number) => {
+    if (g.annotation) setSelectedAnn(g.annotation);
+    if (g.frame !== undefined) {
+      setPlaying(false);
+      setFrame(Math.min(Math.max(g.frame, 0), count - 1));
+    }
+  };
+  const goTo = (g: { media: string; frame?: number; annotation?: string }) => {
+    if (g.media === activeId && frameTimeline) return applyGo(g, frameTimeline.count);
+    pendingGo.current = g;
+    if (g.media !== activeId) setActiveId(g.media);
+  };
+  const timelineReady = Boolean(timeline && active?.summary && timeline.fingerprint === active.summary.fingerprint);
+  useEffect(() => {
+    const g = pendingGo.current;
+    if (g && timelineReady && frameTimeline && g.media === activeId) {
+      pendingGo.current = null;
+      applyGo(g, frameTimeline.count);
+    }
+  }, [timelineReady, frameTimeline, activeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openAnnotation = (a: Annotation) => goTo({ media: a.media, annotation: a.id });
+
+  /** Timed interpretation elements on the media on screen, while the brief is open. */
+  const interpMarks = useMemo<InterpMark[]>(() => {
+    if (panel !== 'briefs' || !openInterp?.value || !activeId) return [];
+    return openInterp.value.elements.flatMap((el, index) => (el.media === activeId && el.frames ? [{ index, start: el.frames[0], end: el.frames[1] }] : []));
+  }, [panel, openInterp, activeId]);
   const canCompose = Boolean(project && active && frameTimeline);
 
   // Mirror what is on screen to the main process for MCP (aulve_get_selection), at most every 150 ms.
@@ -648,6 +753,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 annotations={resolved}
                 selectedAnnotation={selectedAnn}
                 onSelectAnnotation={selectAnnotation}
+                interpretation={interpMarks}
+                focusedInterp={interpFocus}
+                onSelectInterpretation={(m) => {
+                  setInterpFocus(m.index);
+                  setPlaying(false);
+                  setFrame(m.start);
+                }}
               />
             ) : (
               <section className={styles.pane}>
@@ -675,7 +787,21 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
                   onMarkDone={() => void markBriefDone(activeBrief.id)}
                   onOpenAnnotation={openAnnotation}
-                />
+                >
+                  <InterpretationCard
+                    briefId={activeBrief.id}
+                    briefStatus={activeBrief.status}
+                    interpretation={openInterp?.value ?? null}
+                    error={openInterp?.error}
+                    relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(activeBrief.id)}`}
+                    focused={interpFocus}
+                    onRespond={(feedback) => respondToInterp(activeBrief.id, feedback)}
+                    onJump={(index, el) => {
+                      setInterpFocus(index);
+                      if (el.media && el.frames) goTo({ media: el.media, frame: el.frames[0] });
+                    }}
+                  />
+                </BriefView>
               ) : active && frameTimeline ? (
                 <AnnotationPanel
                   mediaId={active.ref.id}

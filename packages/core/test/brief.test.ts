@@ -80,8 +80,13 @@ describe('brief guidance', () => {
     const zh = briefGuidance(brief, { ...o, language: 'zh-CN', mcpUrl: 'http://127.0.0.1:47821/mcp' });
     expect(zh).toContain('http://127.0.0.1:47821/mcp');
     expect(zh).toContain('aulve_get_brief');
+    expect(zh).toContain('aulve_write_interpretation');
+    expect(zh).toContain('aulve_get_interpretation_feedback');
+    expect(zh).toContain('如果没有连接');
     const en = briefGuidance(brief, { ...o, language: 'en', mcpUrl: 'http://127.0.0.1:47821/mcp' });
     expect(en).toContain('aulve_get_selection');
+    expect(en).toContain('aulve_write_interpretation');
+    expect(briefGuidance(brief, { ...o, language: 'en' })).not.toContain('interpretation');
   });
 });
 

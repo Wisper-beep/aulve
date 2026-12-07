@@ -1,6 +1,7 @@
 /**
  * Timeline: ruler labelled with canonical frame addresses, an annotation lane,
- * audio waveform, playhead and a frame-snapped range selection.
+ * a lane for the agent's interpretation (when a brief with one is open), audio
+ * waveform, playhead and a frame-snapped range selection.
  *
  * The horizontal axis is real time; every frame sits at its own timestamp, so
  * variable frame rate media are drawn correctly. Drawn on a canvas rather than
@@ -15,10 +16,13 @@ import type { MediaPeaks, MediaTimeline, Selection } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import { INTERP_COLOR } from './Interpretation';
 
 const RULER = 24;
 /** Annotation lane under the ruler. */
 const LANE = 14;
+/** Interpretation lane under the annotation lane, only while there is something to show. */
+const INTERP_LANE = 14;
 const MIN_LABEL_GAP = 96;
 
 const useStyles = makeStyles({
@@ -40,6 +44,17 @@ export interface TimelineProps {
   annotations?: ResolvedAnnotation[];
   selectedAnnotation?: string | null;
   onSelectAnnotation?: (item: ResolvedAnnotation) => void;
+  /** Timed elements of the agent's interpretation on this media. */
+  interpretation?: InterpMark[];
+  focusedInterp?: number | null;
+  onSelectInterpretation?: (mark: InterpMark) => void;
+}
+
+export interface InterpMark {
+  /** Index into the interpretation's elements. */
+  index: number;
+  start: number;
+  end: number;
 }
 
 interface View {
@@ -62,7 +77,22 @@ function cssVar(el: Element, name: string, fallback: string): string {
   return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
 }
 
-export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, selection, onFrame, onSelection, annotations = [], selectedAnnotation = null, onSelectAnnotation }: TimelineProps) {
+export function TimelineView({
+  mediaId,
+  timelineFile,
+  peaks,
+  frame,
+  playing,
+  selection,
+  onFrame,
+  onSelection,
+  annotations = [],
+  selectedAnnotation = null,
+  onSelectAnnotation,
+  interpretation = [],
+  focusedInterp = null,
+  onSelectInterpretation,
+}: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -211,8 +241,48 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
       }
     }
 
+    // Interpretation lane: spans as outlined bars, single frames as a dashed line over the whole height.
+    const interpTop = RULER + LANE;
+    if (interpretation.length > 0) {
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(0, interpTop, width, INTERP_LANE);
+      ctx.globalAlpha = 1;
+      for (const m of interpretation) {
+        const mx0 = x(frameSeconds(tl, m.start));
+        const mx1 = x(frameEndSeconds(tl, m.end));
+        if (mx1 < -8 || mx0 > width + 8) continue;
+        const focused = m.index === focusedInterp;
+        ctx.strokeStyle = INTERP_COLOR;
+        ctx.fillStyle = INTERP_COLOR;
+        ctx.lineWidth = focused ? 2 : 1;
+        if (m.end > m.start) {
+          ctx.globalAlpha = focused ? 0.45 : 0.25;
+          ctx.fillRect(mx0, interpTop + 3, Math.max(3, mx1 - mx0), INTERP_LANE - 6);
+          ctx.globalAlpha = 1;
+          ctx.strokeRect(mx0 + 0.5, interpTop + 3.5, Math.max(3, mx1 - mx0) - 1, INTERP_LANE - 7);
+        } else {
+          const cx = Math.round((mx0 + mx1) / 2) + 0.5;
+          ctx.globalAlpha = focused ? 0.9 : 0.6;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(cx, RULER);
+          ctx.lineTo(cx, height);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx, interpTop + 2);
+          ctx.lineTo(cx + (focused ? 8 : 7), interpTop + 5.5);
+          ctx.lineTo(cx, interpTop + 9);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+
     // Waveform.
-    const waveTop = RULER + LANE + 4;
+    const waveTop = RULER + LANE + (interpretation.length > 0 ? INTERP_LANE : 0) + 4;
     const waveH = height - waveTop - 4;
     const mid = waveTop + waveH / 2;
     ctx.fillStyle = colors.stroke;
@@ -274,7 +344,9 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
       const step = secondSteps.find((s) => s * view.scale >= MIN_LABEL_GAP) ?? 3600;
       const startSecond = Math.floor(view.scroll / step) * step;
       for (let s = startSecond; s <= view.scroll + width / view.scale && s < duration; s += step) {
-        const i = frameShownAt(tl, s - 1e-9) + (s === 0 ? 0 : 1);
+        // First frame at or after the whole second s (what the canonical `SSs` address names).
+        const shown = frameShownAt(tl, s);
+        const i = frameSeconds(tl, shown) >= s - 1e-9 ? shown : shown + 1;
         if (i < tl.count && Math.abs(frameSeconds(tl, i) - s) < avgFrame * 2) label(Math.min(i, tl.count - 1));
       }
     }
@@ -290,7 +362,24 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
     }
     ctx.fillStyle = colors.head;
     ctx.fillRect(Math.round(hx0), 0, 2, height);
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation]);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp]);
+
+  /** Interpretation element under a point of its lane: the shortest one that covers it. */
+  const interpAt = (px: number): InterpMark | null => {
+    const xs = (s: number) => (s - view.scroll) * view.scale;
+    let best: InterpMark | null = null;
+    let bestWidth = Number.POSITIVE_INFINITY;
+    for (const m of interpretation) {
+      const x0 = xs(frameSeconds(tl, m.start));
+      const x1 = xs(frameEndSeconds(tl, m.end));
+      if (px < x0 - 6 || px > Math.max(x1, x0 + 3) + 6) continue;
+      if (x1 - x0 < bestWidth) {
+        best = m;
+        bestWidth = x1 - x0;
+      }
+    }
+    return best;
+  };
 
   /** Annotation under a point of the lane: the shortest one that covers it. */
   const annotationAt = (px: number): ResolvedAnnotation | null => {
@@ -319,6 +408,13 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
       const hit = annotationAt(px);
       if (hit) {
         onSelectAnnotation(hit);
+        return;
+      }
+    }
+    if (interpretation.length > 0 && py >= RULER + LANE && py < RULER + LANE + INTERP_LANE && onSelectInterpretation) {
+      const hit = interpAt(px);
+      if (hit) {
+        onSelectInterpretation(hit);
         return;
       }
     }
@@ -421,6 +517,7 @@ export function TimelineView({ mediaId, timelineFile, peaks, frame, playing, sel
         data-scroll={view.scroll}
         data-selection={sel ? `${sel.start}-${sel.end}` : ''}
         data-annotations={annotations.length}
+        data-interp-marks={interpretation.map((m) => `${m.index}:${m.start}-${m.end}`).join(',')}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>

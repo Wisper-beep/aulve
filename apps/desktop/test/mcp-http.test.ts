@@ -22,7 +22,8 @@ const backend: McpBackend = {
   timeline: async () => ({ kind: 'cfr', fps: [30, 1], frameCount: 1 }),
   listMedia: async () => [],
   importMedia: async () => ({ added: [], duplicates: [], failed: [] }),
-  changed: { annotations: () => undefined, briefs: () => undefined, project: () => undefined },
+  agentName: () => undefined,
+  changed: { annotations: () => undefined, briefs: () => undefined, interpretation: () => undefined, project: () => undefined },
 };
 
 const tokenOf = (m: McpManager) => (JSON.parse(m.setup('json').text) as { mcpServers: { aulve: { headers: { Authorization: string } } } }).mcpServers.aulve.headers.Authorization;
@@ -107,7 +108,7 @@ describe('MCP server', () => {
     const { url } = await manager.apply({ enabled: true, port: 47821 });
     const client = new Client({ name: 'claude-code', version: '9.9.9' });
     await client.connect(new StreamableHTTPClientTransport(new URL(url!), { requestInit: { headers: { Authorization: tokenOf(manager) } } }));
-    expect((await client.listTools()).tools.length).toBe(11);
+    expect((await client.listTools()).tools.length).toBe(13);
     const r = (await client.callTool({ name: 'aulve_get_selection', arguments: {} })) as { content: Array<{ text: string }> };
     expect(JSON.parse(r.content[0]!.text)).toMatchObject({ project: null, media: null });
     await client.close();

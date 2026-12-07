@@ -75,7 +75,8 @@ export async function startSession(projectName: string, clipNames: string[]): Pr
   app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
   const page = await app.firstWindow();
   // AULVE_E2E_WINDOW=1024x640 runs the suite at another window size (CI screens are smaller than a desktop's).
-  const size = /^(d+)x(d+)$/.exec(process.env.AULVE_E2E_WINDOW ?? '');
+  const size = /^(\d+)x(\d+)$/.exec(process.env.AULVE_E2E_WINDOW ?? '');
+  if (process.env.AULVE_E2E_WINDOW && !size) throw new Error(`AULVE_E2E_WINDOW must look like 1024x640, got "${process.env.AULVE_E2E_WINDOW}"`);
   if (size) {
     await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]?.setContentSize(w, h), [Number(size[1]), Number(size[2])] as [number, number]);
     log(`window content size ${size[1]}x${size[2]}`);

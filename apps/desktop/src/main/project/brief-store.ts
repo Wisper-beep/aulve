@@ -11,6 +11,7 @@ import {
   BRIEFS_DIR,
   BRIEF_SCHEMA_ID,
   type Brief,
+  type BriefStatus,
   BriefPatchSchema,
   BriefSchema,
   NewBriefSchema,
@@ -158,6 +159,18 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
     await writeTextAtomic(briefPath(project.dir, id), toJsonText(next.data));
     return next.data;
   });
+}
+
+/**
+ * Set a brief's status from another store that already holds the project lock
+ * (the interpretation store); taking the lock again would wait forever.
+ */
+export async function writeBriefStatusLocked(project: OpenProject, id: string, status: BriefStatus, now: string): Promise<Brief> {
+  const current = await getBrief(project, id);
+  if (current.status === status) return current;
+  const next = BriefSchema.parse({ ...current, status, ...(status === 'sent' ? { sent_at: now } : {}), updated_at: now });
+  await writeTextAtomic(briefPath(project.dir, id), toJsonText(next));
+  return next;
 }
 
 /** Hand a brief to an agent: a draft becomes `sent`; later statuses are kept. */

@@ -82,6 +82,15 @@ const api: AulveApi = {
       return () => ipcRenderer.removeListener(IPC.briefsChangedEvent, handler);
     },
   },
+  interpretations: {
+    get: (briefId) => ipcRenderer.invoke(IPC.interpretationsGet, briefId),
+    respond: (briefId, feedback) => ipcRenderer.invoke(IPC.interpretationsRespond, briefId, feedback),
+    onChanged: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, briefId: string | null) => listener(typeof briefId === 'string' ? briefId : null);
+      ipcRenderer.on(IPC.interpretationsChangedEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.interpretationsChangedEvent, handler);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('aulve', api);

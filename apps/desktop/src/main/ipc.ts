@@ -9,6 +9,7 @@ import type { McpBackend } from './mcp/tools.js';
 import { type ProjectWatcher, watchProject } from './project/watcher.js';
 import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, updateBrief } from './project/brief-store.js';
+import { getInterpretation, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
@@ -35,6 +36,7 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   ctx.watcher = watchProject(project.dir, {
     annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
     briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
+    interpretations: (briefId) => ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId),
   });
 }
 
@@ -48,9 +50,11 @@ export function mcpBackend(ctx: AppContext): McpBackend {
     timeline: async (project, mediaId) => (await loadTimeline(project, mediaId)).timeline,
     listMedia: (project) => listMedia(project),
     importMedia: (project, paths, mode) => importMedia(project, paths, mode, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
+    agentName: () => ctx.mcp?.getState().client?.name,
     changed: {
       annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
       briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
+      interpretation: (briefId) => ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId),
       project: () => notifyProjectChanged(ctx),
     },
   };
@@ -245,6 +249,17 @@ export function registerIpc(ctx: AppContext): void {
       return { brief, guidance, path: briefPath(p.dir, brief.id) };
     });
     if (result.ok) briefsChanged();
+    return result;
+  });
+
+  // Interpretations: the agent writes them over MCP (or as files); the person responds here.
+  ipcMain.handle(IPC.interpretationsGet, (_e, briefId: string) => asResult(() => getInterpretation(requireProject(ctx), String(briefId))));
+  ipcMain.handle(IPC.interpretationsRespond, async (_e, briefId: string, feedback: unknown) => {
+    const result = await asResult(async () => (await writeFeedback(requireProject(ctx), String(briefId), feedback)).interpretation);
+    if (result.ok) {
+      ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, String(briefId));
+      briefsChanged();
+    }
     return result;
   });
 

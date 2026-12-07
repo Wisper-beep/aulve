@@ -2,9 +2,23 @@
  * Types shared by the main process, the preload bridge and the renderer.
  * Only plain JSON-serializable data crosses the IPC boundary.
  */
-import type { Annotation, AnnotationPatch, AulveErrorInfo, Brief, BriefPatch, MediaRef, NewAnnotation, NewBrief, PeaksFile, ProjectManifest, TimelineFile } from '@aulve/core';
+import type {
+  Annotation,
+  AnnotationPatch,
+  AulveErrorInfo,
+  Brief,
+  BriefPatch,
+  Interpretation,
+  MediaRef,
+  NewAnnotation,
+  NewBrief,
+  NewFeedback,
+  PeaksFile,
+  ProjectManifest,
+  TimelineFile,
+} from '@aulve/core';
 
-export type { Annotation, AnnotationPatch, Brief, BriefPatch, NewAnnotation, NewBrief };
+export type { Annotation, AnnotationPatch, Brief, BriefPatch, Interpretation, NewAnnotation, NewBrief, NewFeedback };
 
 export interface BriefListing {
   briefs: Brief[];
@@ -245,6 +259,14 @@ export interface AulveApi {
     send(id: string): Promise<Result<SentBrief>>;
     onChanged(listener: () => void): () => void;
   };
+  interpretations: {
+    /** The agent's interpretation of a brief; `null` until it writes one. */
+    get(briefId: string): Promise<Result<Interpretation | null>>;
+    /** The person's response to the current revision (confirm, answers, requested changes). */
+    respond(briefId: string, feedback: NewFeedback): Promise<Result<Interpretation>>;
+    /** `null` when the platform did not say which brief. */
+    onChanged(listener: (briefId: string | null) => void): () => void;
+  };
 }
 
 export const IPC = {
@@ -279,6 +301,9 @@ export const IPC = {
   briefsUpdate: 'briefs:update',
   briefsSend: 'briefs:send',
   briefsChangedEvent: 'briefs:changed-event',
+  interpretationsGet: 'interpretations:get',
+  interpretationsRespond: 'interpretations:respond',
+  interpretationsChangedEvent: 'interpretations:changed-event',
   uiReport: 'ui:report',
   mcpState: 'mcp:state',
   mcpStateEvent: 'mcp:state-event',
