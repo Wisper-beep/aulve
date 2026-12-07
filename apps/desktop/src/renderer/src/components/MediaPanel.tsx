@@ -2,6 +2,7 @@ import {
   Badge,
   Caption1,
   Menu,
+  MenuDivider,
   MenuItem,
   MenuList,
   MenuPopover,
@@ -12,7 +13,7 @@ import {
   tokens,
   type MenuButtonProps,
 } from '@fluentui/react-components';
-import { ArrowImport20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular } from '@fluentui/react-icons';
+import { ArrowImport20Regular, Link20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular } from '@fluentui/react-icons';
 import { type DragEvent, useState } from 'react';
 import type { ImportMode, MediaItem } from '../../../shared/api';
 import { useI18n } from '../i18n';
@@ -53,10 +54,12 @@ export interface MediaPanelProps {
   activeId: string | null;
   onSelect: (id: string) => void;
   onImport: (mode: ImportMode) => void;
+  /** Opens the download-from-link dialog. */
+  onImportUrl: () => void;
   onDropFiles: (paths: string[]) => void;
 }
 
-export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }: MediaPanelProps) {
+export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, onDropFiles }: MediaPanelProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -90,6 +93,10 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }:
             <MenuList>
               <MenuItem onClick={() => onImport('link')}>{t('media.importLink')}</MenuItem>
               <MenuItem onClick={() => onImport('copy')}>{t('media.importCopy')}</MenuItem>
+              <MenuDivider />
+              <MenuItem icon={<Link20Regular />} onClick={onImportUrl} data-testid="import-url">
+                {t('media.importUrl')}
+              </MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
@@ -117,6 +124,7 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onDropFiles }:
             className={mergeClasses(styles.item, m.ref.id === activeId && styles.selected)}
             onClick={() => onSelect(m.ref.id)}
             title={m.absPath}
+            aria-current={m.ref.id === activeId ? 'true' : undefined}
             data-testid={`media-item-${m.ref.id}`}
           >
             <span className={mergeClasses(styles.icon, m.ref.id === activeId && styles.iconActive)}>{m.summary && !m.summary.hasVideo ? <MusicNote220Regular /> : <Video20Regular />}</span>

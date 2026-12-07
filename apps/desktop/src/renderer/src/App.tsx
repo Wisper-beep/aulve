@@ -61,6 +61,7 @@ import type {
   Brief,
   BriefListing,
   EngineState,
+  FetchReport,
   ImportMode,
   ImportReport,
   Interpretation,
@@ -88,6 +89,7 @@ import { MediaPanel } from './components/MediaPanel';
 import { folderName } from './components/common';
 import { Preview } from './components/Preview';
 import { ResizeHandle, useLayoutSizes } from './components/ResizeHandle';
+import { UrlImportDialog } from './components/UrlImport';
 import logoUrl from './assets/logo.png';
 import { type InterpMark, TimelineView } from './components/Timeline';
 import { Welcome } from './components/Welcome';
@@ -160,6 +162,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   /** Interpretation element highlighted from the timeline or the list. */
   const [interpFocus, setInterpFocus] = useState<number | null>(null);
   const [composer, setComposer] = useState<{ init: ComposerInit; sources: SourceOption[] } | null>(null);
+  const [urlImportOpen, setUrlImportOpen] = useState(false);
   /** Annotations of every media, for the brief view. */
   const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
@@ -621,6 +624,20 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
   const importInteractive = async (mode: ImportMode) => reportImport(await api.media.importInteractive(mode));
   const importDropped = async (paths: string[]) => reportImport(await api.media.importFiles(paths, 'link'));
+  const urlImported = (report: FetchReport) => {
+    setUrlImportOpen(false);
+    const [added] = report.added;
+    const [duplicate] = report.duplicates;
+    if (added) {
+      setActiveId(added.ref.id);
+      setNotice({ intent: 'success', title: t('fetch.done'), body: `${report.title} → ${added.ref.path}` });
+    } else if (duplicate) {
+      setActiveId(duplicate.existingId);
+      setNotice({ intent: 'warning', title: t('fetch.done'), body: t('fetch.duplicate', { id: duplicate.existingId }) });
+    } else {
+      reportImport({ ok: true, value: report });
+    }
+  };
   const toggleLanguage = async () => onSettings(await api.settings.update({ language: settings.language === 'zh-CN' ? 'en' : 'zh-CN' }));
   const toggleTheme = async () => onSettings(await api.settings.update({ theme: settings.theme === 'dark' ? 'light' : 'dark' }));
 
@@ -679,7 +696,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             <div className={styles.panel} style={{ width: panelWidth }}>
               {panel === 'media' ? (
                 <>
-                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onDropFiles={(p) => void importDropped(p)} />
+                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} />
                   {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
                 </>
               ) : (
@@ -885,6 +902,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             onSubmit={(input, send) => submitBrief(input, send, composer.init.id)}
           />
         )}
+        {project && <UrlImportDialog open={urlImportOpen} engineReady={engine.phase === 'ready'} onClose={() => setUrlImportOpen(false)} onDone={urlImported} />}
 
       </FluentProvider>
     </I18nContext.Provider>

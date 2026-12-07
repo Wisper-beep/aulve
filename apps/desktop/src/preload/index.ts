@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { type AulveApi, type EngineState, IPC, type LogLine, type McpState, type OpenProject } from '../shared/api.js';
+import { type AulveApi, type EngineState, type FetchProgress, IPC, type LogLine, type McpState, type OpenProject } from '../shared/api.js';
 
 const api: AulveApi = {
   app: {
@@ -29,6 +29,13 @@ const api: AulveApi = {
     list: () => ipcRenderer.invoke(IPC.mediaList),
     timeline: (id) => ipcRenderer.invoke(IPC.mediaTimeline, id),
     peaks: (id) => ipcRenderer.invoke(IPC.mediaPeaks, id),
+    fetchUrl: (options) => ipcRenderer.invoke(IPC.mediaFetchUrl, options),
+    cancelFetch: () => ipcRenderer.invoke(IPC.mediaFetchCancel),
+    onFetchProgress: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, p: FetchProgress) => listener(p);
+      ipcRenderer.on(IPC.mediaFetchProgressEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.mediaFetchProgressEvent, handler);
+    },
   },
   engine: {
     state: () => ipcRenderer.invoke(IPC.engineState),

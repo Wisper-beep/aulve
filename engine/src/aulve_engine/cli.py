@@ -26,6 +26,31 @@ def _parse_fps(text: str) -> tuple[int, int]:
     return value.numerator, value.denominator
 
 
+def _fetch(args: argparse.Namespace) -> int:
+    """One JSON object per line: progress events, then {"event": "done"} or {"event": "error"}."""
+    import contextlib
+
+    from .fetch import fetch_url
+
+    out = sys.stdout
+
+    def emit(event: dict[str, Any]) -> None:
+        out.write(json.dumps(event, ensure_ascii=False) + "\n")
+        out.flush()
+
+    try:
+        # Anything yt-dlp prints goes to stderr, so stdout stays JSON.
+        with contextlib.redirect_stdout(sys.stderr):
+            result = fetch_url(
+                args.url, args.out, emit=emit, max_height=args.max_height or None, node=args.node, proxy=args.proxy
+            )
+        emit({"event": "done", "result": result})
+        return 0
+    except AulveError as e:
+        emit({"event": "error", "error": e.to_json()})
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -46,6 +71,12 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("--out", required=True, help="analysis folder (results go to <out>/<fingerprint>/)")
     synth_cmd = sub.add_parser("synth", help="write the standard synthetic test clips (VP9/Opus WebM)")
     synth_cmd.add_argument("folder")
+    fetch = sub.add_parser("fetch", help="download a video from a web page link (prints JSON lines)")
+    fetch.add_argument("url")
+    fetch.add_argument("--out", required=True, help="folder for the download")
+    fetch.add_argument("--max-height", type=int, default=1080, help="highest video height; 0 for no limit")
+    fetch.add_argument("--node", help="JavaScript runtime for YouTube (a Node 22+ executable)")
+    fetch.add_argument("--proxy", help="e.g. http://127.0.0.1:7890 (default: the system proxy)")
 
     args = parser.parse_args(argv)
 
@@ -73,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
         except AulveError as e:
             _print_json({"error": e.to_json()})
             return 2
+    if args.command == "fetch":
+        return _fetch(args)
     if args.command == "synth":
         from .synth import make_standard_clips
 

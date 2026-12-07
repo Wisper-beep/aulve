@@ -1,7 +1,7 @@
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, isAulveError } from '@aulve/core';
-import { type Annotation, type AppInfo, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
+import { type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
@@ -11,6 +11,7 @@ import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, syncBriefs, updateBrief } from './project/brief-store.js';
 import { readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
+import { fetchIntoProject } from './project/media-fetch.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
@@ -107,6 +108,17 @@ async function importAndNotify(ctx: AppContext, paths: string[], mode: ImportMod
   );
   if (result.ok && result.value.added.length > 0) notifyProjectChanged(ctx);
   return result;
+}
+
+/** Checks what the window sent for a link download. */
+function parseFetchOptions(input: unknown): FetchOptions {
+  const o = (input ?? {}) as Record<string, unknown>;
+  const url = typeof o.url === 'string' ? o.url.trim() : '';
+  if (!/^https?:\/\/\S+$/i.test(url)) throw new AulveError('E_FETCH_BAD_URL', `Not a web link: ${url || '(empty)'}`, 'Paste a link that starts with http:// or https://.');
+  const maxHeight = typeof o.maxHeight === 'number' && Number.isInteger(o.maxHeight) && o.maxHeight > 0 ? Math.min(o.maxHeight, 4320) : null;
+  const proxy = typeof o.proxy === 'string' ? o.proxy.trim() : '';
+  if (proxy && !/^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(proxy)) throw new AulveError('E_FETCH_BAD_PROXY', `Not a proxy address: ${proxy}`, 'Use a form like http://127.0.0.1:7890 or socks5://127.0.0.1:1080.');
+  return { url, maxHeight, ...(proxy && { proxy }) };
 }
 
 function requireProject(ctx: AppContext): OpenProject {
@@ -223,6 +235,33 @@ export function registerIpc(ctx: AppContext): void {
   ipcMain.handle(IPC.mediaImportFiles, (_e, paths: unknown, mode: ImportMode) => {
     const list = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
     return importAndNotify(ctx, list, mode);
+  });
+  // One link download at a time; cancelling kills the engine's download process.
+  let fetching: AbortController | null = null;
+  ipcMain.handle(IPC.mediaFetchUrl, async (_e, input: unknown) => {
+    if (fetching) return asResult(() => Promise.reject(new AulveError('E_FETCH_BUSY', 'A download is already running', 'Wait for it to finish, or cancel it.')));
+    const controller = new AbortController();
+    fetching = controller;
+    try {
+      const result = await asResult(async () =>
+        fetchIntoProject(requireProject(ctx), parseFetchOptions(input), {
+          run: (args, env) => ctx.engine.spawnTool(args, env),
+          engine: (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs),
+          // The app itself runs as Node (ELECTRON_RUN_AS_NODE) for YouTube's player challenges.
+          node: process.execPath,
+          onProgress: (p) => ctx.window()?.webContents.send(IPC.mediaFetchProgressEvent, p),
+          log: (line) => ctx.engine.appendLog('engine', `[fetch] ${line}`),
+          signal: controller.signal,
+        }),
+      );
+      if (result.ok && result.value.added.length > 0) notifyProjectChanged(ctx);
+      return result;
+    } finally {
+      if (fetching === controller) fetching = null;
+    }
+  });
+  ipcMain.handle(IPC.mediaFetchCancel, () => {
+    fetching?.abort();
   });
   ipcMain.handle(IPC.mediaList, () => asResult(() => listMedia(requireProject(ctx))));
   ipcMain.handle(IPC.mediaTimeline, (_e, id: string) => asResult(() => loadTimeline(requireProject(ctx), String(id))));

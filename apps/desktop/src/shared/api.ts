@@ -146,6 +146,36 @@ export interface ImportReport {
   failed: { file: string; error: AulveErrorInfo }[];
 }
 
+/** Download a video from a web page link (media.fetchUrl). */
+export interface FetchOptions {
+  url: string;
+  /** Highest video height; `null` for no limit. */
+  maxHeight: number | null;
+  /** e.g. http://127.0.0.1:7890; empty or missing uses the system proxy. */
+  proxy?: string;
+}
+
+export interface FetchProgress {
+  phase: 'resolving' | 'downloading' | 'merging' | 'importing';
+  title?: string;
+  /** Bytes so far and expected (null when the site does not say). */
+  downloaded?: number;
+  total?: number | null;
+  /** Bytes per second and seconds left, when known. */
+  speed?: number | null;
+  eta?: number | null;
+  /** Video and audio often come as separate streams. */
+  part?: number;
+  parts?: number;
+}
+
+export interface FetchReport extends ImportReport {
+  title: string;
+  /** yt-dlp extractor name, e.g. Youtube, BiliBili, Generic. */
+  site: string | null;
+  url: string;
+}
+
 export type MediaTimeline = TimelineFile;
 
 export interface MediaPeaks {
@@ -225,6 +255,11 @@ export interface AulveApi {
     timeline(id: string): Promise<Result<MediaTimeline>>;
     /** Waveform peaks; `null` value when the media has no audio. */
     peaks(id: string): Promise<Result<MediaPeaks | null>>;
+    /** Download a video from a web page link into media/ and import it (needs the network). One at a time. */
+    fetchUrl(options: FetchOptions): Promise<Result<FetchReport>>;
+    /** Stop the running download; its fetchUrl call resolves with E_FETCH_CANCELLED. */
+    cancelFetch(): Promise<void>;
+    onFetchProgress(listener: (p: FetchProgress) => void): () => void;
   };
   engine: {
     state(): Promise<EngineState>;
@@ -290,6 +325,9 @@ export const IPC = {
   mediaTimeline: 'media:timeline',
   mediaImportFiles: 'media:import-files',
   mediaPeaks: 'media:peaks',
+  mediaFetchUrl: 'media:fetch-url',
+  mediaFetchCancel: 'media:fetch-cancel',
+  mediaFetchProgressEvent: 'media:fetch-progress-event',
   projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',
   engineLogs: 'engine:logs',

@@ -164,6 +164,11 @@ export class EngineManager {
     for (const l of this.stateListeners) l(state);
   }
 
+  /** Add a line to the engine log (shown in the inspector), e.g. from a tool process. */
+  appendLog(source: LogLine['source'], text: string): void {
+    this.log(source, text);
+  }
+
   private log(source: LogLine['source'], text: string): void {
     const line: LogLine = { t: Date.now(), source, text };
     this.logLines.push(line);
@@ -251,6 +256,17 @@ export class EngineManager {
           );
       });
     });
+  }
+
+  /**
+   * Start `python -m aulve_engine <args>` in the engine's environment, beside the JSON-RPC
+   * server: for long jobs such as downloads that should not hold up analysis requests.
+   */
+  spawnTool(args: string[], extraEnv: Record<string, string> = {}): ChildProcess {
+    if (this.state.phase !== 'ready') throw new AulveError('E_ENGINE_NOT_READY', 'The analysis engine is not running', 'Wait for it to start, or restart it from the status bar.');
+    const { engineDir, envDir } = this.options;
+    const env = cleanEnv({ PYTHONPATH: join(engineDir, 'src'), PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', ...extraEnv });
+    return spawn(venvPython(envDir), ['-P', '-u', '-m', 'aulve_engine', ...args], { env, cwd: engineDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   }
 
   private spawnEngine(cancelled: () => boolean): Promise<EngineHealth> {
