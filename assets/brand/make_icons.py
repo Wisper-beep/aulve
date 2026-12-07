@@ -35,7 +35,9 @@ def icon(mark: Image.Image, size: int, fill: float) -> Image.Image:
     ss = 4
     big = size * ss
     scale = big * fill / max(mark.size)
-    art = mark.resize((round(mark.width * scale), round(mark.height * scale)), Image.LANCZOS)
+    art = mark.resize(
+        (round(mark.width * scale), round(mark.height * scale)), Image.LANCZOS
+    )
     canvas = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     canvas.alpha_composite(art, ((big - art.width) // 2, (big - art.height) // 2))
     return canvas.resize((size, size), Image.LANCZOS)
@@ -54,7 +56,9 @@ def main() -> None:
     # Windows: larger at small sizes so the mark stays legible in the taskbar.
     sizes = [16, 24, 32, 48, 64, 128, 256]
     frames = [icon(mark, s, 1.0 if s <= 32 else 0.94) for s in sizes]
-    frames[-1].save(build / "icon.ico", sizes=[(s, s) for s in sizes], append_images=frames[:-1])
+    frames[-1].save(
+        build / "icon.ico", sizes=[(s, s) for s in sizes], append_images=frames[:-1]
+    )
     # Window icon at runtime (Windows taskbar in development, Linux).
     icon(mark, 256, 0.94).save(resources / "icon.png", optimize=True)
     # In-app mark and the README image.

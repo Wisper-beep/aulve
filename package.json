@@ -21,7 +21,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:engine": "uv run --project engine pytest",
-    "lint:engine": "uv run --project engine ruff check"
+    "lint:engine": "uv run --project engine ruff check engine assets && uv run --project engine ruff format --check engine assets"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
