@@ -110,7 +110,7 @@ describe.skipIf(!canRunE2e)('MCP e2e (needs uv and a build)', () => {
     await waitFor('done over MCP', agentSees, (v) => v === 'done');
     await page.getByTestId('brief-reopen').click();
     await waitFor('reopened over MCP', agentSees, (v) => v === 'sent');
-    expect(await page.getByTestId('brief-view').getByTestId('brief-status').getAttribute('data-status')).toBe('sent');
+    await waitFor('reopened in the window', () => page.getByTestId('brief-view').getByTestId('brief-status').getAttribute('data-status'), (v) => v === 'sent');
   });
 
   it('mentions the MCP server in the guidance copied with a brief', async () => {
