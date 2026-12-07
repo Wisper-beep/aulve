@@ -87,6 +87,7 @@ import logoUrl from './assets/logo.png';
 import { type InterpMark, TimelineView } from './components/Timeline';
 import { Welcome } from './components/Welcome';
 import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
+import { LocalEdits } from './local-edits';
 import { useShellStyles } from './styles';
 
 const api = window.aulve;
@@ -159,8 +160,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   frameRef.current = frame;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
-  /** Latest edit number per annotation (see patchAnnotation). */
-  const patchSeq = useRef(new Map<string, number>());
+  /** Annotation edits not yet confirmed by a reload (see local-edits.ts). */
+  const [edits] = useState(() => new LocalEdits());
 
   useEffect(() => {
     document.documentElement.lang = settings.language;
@@ -252,12 +253,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   // Annotations of the active media, reloaded whenever its file changes.
   const reloadAnnotations = useCallback(
     (mediaId: string) => {
+      const since = edits.reloadStarted();
       void api.annotations.list(mediaId).then((r) => {
         if (!r.ok) return setNotice(errorNotice(t, r.error));
-        if (activeIdRef.current === mediaId) setAnnotations(r.value);
+        if (activeIdRef.current === mediaId) setAnnotations((prev) => edits.merge(prev, r.value, since));
       });
     },
-    [t],
+    [t, edits],
   );
   useEffect(() => {
     setAnnotations([]);
@@ -333,11 +335,10 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     setAnnotations((prev) => prev.map((a) => (a.id === id ? applyAnnotationPatch(a, patch, now) : a))); // optimistic
     // Quick successive edits: only the reply to the latest one replaces the local state,
     // otherwise an older reply would briefly undo the newer optimistic changes.
-    const seq = (patchSeq.current.get(id) ?? 0) + 1;
-    patchSeq.current.set(id, seq);
-    const r = await api.annotations.update(id, patch);
+    const seq = edits.begin(id);
+    const r = await api.annotations.update(id, patch).finally(() => edits.end(id));
     if (r.ok) {
-      if (patchSeq.current.get(id) === seq) setAnnotations((prev) => prev.map((a) => (a.id === id ? r.value : a)));
+      if (edits.isLatest(id, seq)) setAnnotations((prev) => prev.map((a) => (a.id === id ? r.value : a)));
     } else {
       setNotice(errorNotice(t, r.error));
       if (activeIdRef.current) reloadAnnotations(activeIdRef.current);

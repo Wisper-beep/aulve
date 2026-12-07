@@ -48,6 +48,39 @@ async function dragOnPicture(points: Array<[number, number]>): Promise<void> {
   await page.mouse.up();
 }
 
+/**
+ * Hold the main process's replies to the window's list requests for one media (on), or release
+ * them all and restore the handler (off). Project-wide lists (for briefs) pass through. Wraps the registered handler through Electron's
+ * internal handler map, which only the test touches.
+ */
+async function holdListReplies(on: boolean): Promise<void> {
+  await session.app.evaluate(({ ipcMain }, hold) => {
+    type Handler = (...args: unknown[]) => unknown;
+    const g = globalThis as unknown as { aulveHold?: { original: Handler; held: Array<() => void> } };
+    const channel = 'annotations:list';
+    if (hold && !g.aulveHold) {
+      const original = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get(channel);
+      if (!original) throw new Error('no handler for ' + channel);
+      const state = { original, held: [] as Array<() => void> };
+      g.aulveHold = state;
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, async (...args: unknown[]) => {
+        const reply = await original(...args);
+        if (typeof args[1] !== 'string') return reply;
+        return new Promise((resolve) => state.held.push(() => resolve(reply)));
+      });
+    } else if (!hold && g.aulveHold) {
+      const { original, held } = g.aulveHold;
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, original);
+      for (const release of held.splice(0)) release();
+      delete g.aulveHold;
+    }
+  }, on);
+}
+const heldReplies = () => session.app.evaluate(() => (globalThis as unknown as { aulveHold?: { held: unknown[] } }).aulveHold?.held.length ?? 0);
+const releaseReply = () => session.app.evaluate(() => (globalThis as unknown as { aulveHold?: { held: Array<() => void> } }).aulveHold?.held.shift()?.());
+
 const visibleCount = async () => Number(await page.getByTestId('annotation-layer').getAttribute('data-visible'));
 
 describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
@@ -233,5 +266,38 @@ describe.skipIf(!canRunE2e)('annotation e2e (needs uv and a build)', () => {
     const list = await session.api((api) => api.annotations.list('m1'));
     expect(list.ok).toBe(true);
     if (list.ok) expect(list.value.map((a) => a.id)).toEqual(['a-0001', 'a-0002', 'a-0003', 'a-0004', 'a-0005', 'a-0006']);
+  });
+
+  it('keeps quick edits when a list read made before them arrives late', async () => {
+    // Regression (seen on CI): every write makes the window reload the list. A read made just
+    // before the next edit came back after it, put the old tags back on screen, and the
+    // following tag click was computed from them, so the first tag was lost on disk too.
+    // Replay it deterministically by holding the main process's replies to list requests.
+    await page.getByTestId('ann-row-a-0006').click();
+    await waitFor('a-0006 open', () => page.getByTestId('ann-editor').getAttribute('data-id'), (v) => v === 'a-0006');
+    const pressed = (tag: string) => page.getByTestId(`tag-${tag}`).getAttribute('aria-pressed');
+    expect(await pressed('timing')).toBe('false');
+    await holdListReplies(true);
+    try {
+      await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.send('annotations:changed-event', 'm1'));
+      await waitFor('old read held', heldReplies, (n) => n >= 1);
+      const old = await heldReplies(); // a reload already under way when the hold began counts too
+
+      await page.getByTestId('tag-timing').click();
+      await annotation('a-0006', (a) => a.tags.includes('timing'), 'timing saved');
+      await waitFor('reload after the write held', heldReplies, (n) => n > old);
+
+      for (let i = 0; i < old; i++) await releaseReply(); // the reads made before the click
+      await page.waitForTimeout(400);
+      expect(await pressed('timing'), 'the old read must not take the tag back').toBe('true');
+
+      await page.getByTestId('tag-layout').click();
+      await annotation('a-0006', (a) => a.tags.includes('layout'), 'layout saved');
+    } finally {
+      await holdListReplies(false);
+    }
+    const saved = await annotation('a-0006', (a) => a.tags.includes('layout'), 'both tags');
+    expect(saved.tags).toEqual(expect.arrayContaining(['timing', 'layout']));
+    await waitFor('window agrees', () => pressed('timing'), (v) => v === 'true');
   });
 });
