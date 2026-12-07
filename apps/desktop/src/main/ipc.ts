@@ -9,7 +9,7 @@ import type { McpBackend } from './mcp/tools.js';
 import { type ProjectWatcher, watchProject } from './project/watcher.js';
 import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, updateBrief } from './project/brief-store.js';
-import { getInterpretation, writeFeedback } from './project/interpretation-store.js';
+import { readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
@@ -26,6 +26,11 @@ export interface AppContext {
   watcher: ProjectWatcher | null;
 }
 
+/** Timelines for the project stores. */
+export function storeOptionsFor(project: OpenProject): StoreOptions {
+  return { timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline };
+}
+
 /** Switch the open project: watch its folders for changes made outside the app. */
 export function setCurrentProject(ctx: AppContext, project: OpenProject | null): void {
   ctx.watcher?.close();
@@ -33,11 +38,24 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   ctx.currentProject = project;
   ctx.ui = { ...EMPTY_UI };
   if (!project) return;
+  // Interpretation files an agent wrote directly are taken in like MCP writes before the window hears of them.
+  const syncInterp = (briefId: string | null) => {
+    void syncInterpretations(project, briefId, storeOptionsFor(project))
+      .then((changed) => {
+        if (changed.length > 0 && ctx.currentProject === project) ctx.window()?.webContents.send(IPC.briefsChangedEvent);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (ctx.currentProject === project) ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId);
+      });
+  };
   ctx.watcher = watchProject(project.dir, {
     annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
     briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
-    interpretations: (briefId) => ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId),
+    interpretations: syncInterp,
   });
+  // Files written while the app was closed.
+  syncInterp(null);
 }
 
 /** App state and actions for the MCP tools. */
@@ -204,9 +222,7 @@ export function registerIpc(ctx: AppContext): void {
   );
 
   // Annotations. Every successful write tells the renderer which media changed.
-  const annotationOptions = (project: OpenProject): StoreOptions => ({
-    timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline,
-  });
+  const annotationOptions = storeOptionsFor;
   const annotationWrite = async (work: (project: OpenProject) => Promise<Annotation>): Promise<Result<Annotation>> => {
     const result = await asResult(() => work(requireProject(ctx)));
     if (result.ok) ctx.window()?.webContents.send(IPC.annotationsChangedEvent, result.value.media);
@@ -253,9 +269,17 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   // Interpretations: the agent writes them over MCP (or as files); the person responds here.
-  ipcMain.handle(IPC.interpretationsGet, (_e, briefId: string) => asResult(() => getInterpretation(requireProject(ctx), String(briefId))));
+  ipcMain.handle(IPC.interpretationsGet, (_e, briefId: string) =>
+    asResult(async () => {
+      const p = requireProject(ctx);
+      return readInterpretation(p, String(briefId), storeOptionsFor(p));
+    }),
+  );
   ipcMain.handle(IPC.interpretationsRespond, async (_e, briefId: string, feedback: unknown) => {
-    const result = await asResult(async () => (await writeFeedback(requireProject(ctx), String(briefId), feedback)).interpretation);
+    const result = await asResult(async () => {
+      const p = requireProject(ctx);
+      return (await writeFeedback(p, String(briefId), feedback, storeOptionsFor(p))).interpretation;
+    });
     if (result.ok) {
       ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, String(briefId));
       briefsChanged();

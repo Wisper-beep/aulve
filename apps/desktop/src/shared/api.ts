@@ -20,6 +20,12 @@ import type {
 
 export type { Annotation, AnnotationPatch, Brief, BriefPatch, Interpretation, NewAnnotation, NewBrief, NewFeedback };
 
+/** The current interpretation, and why the agent's latest direct write to the file was not taken, if it was not. */
+export interface InterpretationView {
+  interpretation: Interpretation | null;
+  rejected?: AulveErrorInfo;
+}
+
 export interface BriefListing {
   briefs: Brief[];
   /** Brief files that could not be read; they are left untouched. */
@@ -261,7 +267,7 @@ export interface AulveApi {
   };
   interpretations: {
     /** The agent's interpretation of a brief; `null` until it writes one. */
-    get(briefId: string): Promise<Result<Interpretation | null>>;
+    get(briefId: string): Promise<Result<InterpretationView>>;
     /** The person's response to the current revision (confirm, answers, requested changes). */
     respond(briefId: string, feedback: NewFeedback): Promise<Result<Interpretation>>;
     /** `null` when the platform did not say which brief. */

@@ -143,7 +143,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const activeBriefIdRef = useRef(activeBriefId);
   activeBriefIdRef.current = activeBriefId;
   /** The agent's interpretation of the open brief. */
-  const [interp, setInterp] = useState<{ briefId: string; value: Interpretation | null; error?: string } | null>(null);
+  const [interp, setInterp] = useState<{ briefId: string; value: Interpretation | null; error?: string; rejected?: string } | null>(null);
   /** Interpretation element highlighted from the timeline or the list. */
   const [interpFocus, setInterpFocus] = useState<number | null>(null);
   const [composer, setComposer] = useState<{ init: ComposerInit; sources: SourceOption[] } | null>(null);
@@ -220,7 +220,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     (briefId: string) => {
       void api.interpretations.get(briefId).then((r) => {
         if (activeBriefIdRef.current !== briefId) return;
-        setInterp(r.ok ? { briefId, value: r.value } : { briefId, value: null, error: t('interp.unreadable', { message: r.error.message }) });
+        if (!r.ok) return setInterp({ briefId, value: null, error: t('interp.unreadable', { message: r.error.message }) });
+        const { interpretation, rejected } = r.value;
+        setInterp({ briefId, value: interpretation, ...(rejected && { rejected: t('interp.rejectedWrite', { message: `${rejected.code}: ${rejected.message}` }) }) });
       });
     },
     [t],
@@ -359,7 +361,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const removed = r.value;
     setNotice({ intent: 'success', title: t('ann.deleted', { id }), action: { label: t('ann.undo'), run: () => void restoreAnnotation(removed) } });
   };
-  // Briefs: compose from what is on screen, send (copy guidance), mark done.
+  // Briefs: compose from what is on screen, send (copy guidance), mark done or reopen.
   const openComposer = (editing?: Brief) => {
     const sources: SourceOption[] = [];
     const original = editing?.sources[0];
@@ -410,8 +412,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     reloadBriefs();
     return true;
   };
-  const markBriefDone = async (id: string) => {
-    const r = await api.briefs.update(id, { status: 'done' });
+  const setBriefStatus = async (id: string, status: 'done' | 'sent' | 'draft') => {
+    const r = await api.briefs.update(id, { status });
     if (!r.ok) setNotice(errorNotice(t, r.error));
     reloadBriefs();
   };
@@ -785,7 +787,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   annotations={allAnnotations}
                   onEdit={() => openComposer(activeBrief)}
                   onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
-                  onMarkDone={() => void markBriefDone(activeBrief.id)}
+                  onMarkDone={() => void setBriefStatus(activeBrief.id, 'done')}
+                  onReopen={() => void setBriefStatus(activeBrief.id, activeBrief.sent_at ? 'sent' : 'draft')}
                   onOpenAnnotation={openAnnotation}
                 >
                   <InterpretationCard
@@ -793,6 +796,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     briefStatus={activeBrief.status}
                     interpretation={openInterp?.value ?? null}
                     error={openInterp?.error}
+                    rejected={openInterp?.rejected}
                     relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(activeBrief.id)}`}
                     focused={interpFocus}
                     onRespond={(feedback) => respondToInterp(activeBrief.id, feedback)}

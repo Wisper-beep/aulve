@@ -77,6 +77,7 @@ export function InterpretationCard({
   briefStatus,
   interpretation,
   error,
+  rejected,
   relativePath,
   focused,
   onRespond,
@@ -87,6 +88,8 @@ export function InterpretationCard({
   interpretation: Interpretation | null;
   /** Message when the file cannot be read. */
   error?: string | undefined;
+  /** Why the agent's latest direct write to the file was not taken; responses wait for a good one. */
+  rejected?: string | undefined;
   /** interpretations/<id>.interp.json, for the waiting hint. */
   relativePath: string;
   /** Element highlighted from the timeline. */
@@ -95,19 +98,30 @@ export function InterpretationCard({
   onJump: (index: number, element: InterpElement) => void;
 }) {
   const styles = useStyles();
-  if (error) {
+  const problem = error ?? (interpretation ? undefined : rejected);
+  if (problem) {
     return (
-      <div className={styles.card} data-testid="interp-card" data-state="error">
-        <Caption1 className={styles.warn}>
+      <div className={styles.card} data-testid="interp-card" data-state={error ? 'error' : 'rejected'}>
+        <Caption1 className={styles.warn} data-testid={error ? undefined : 'interp-rejected'}>
           <Warning16Regular />
-          {error}
+          {problem}
         </Caption1>
       </div>
     );
   }
   if (!interpretation) return briefStatus === 'sent' ? <Waiting relativePath={relativePath} /> : null;
   // Remount per revision so the form starts from that revision's own feedback.
-  return <Revision key={`${briefId}:${interpretation.revision}`} interpretation={interpretation} done={briefStatus === 'done'} focused={focused} onRespond={onRespond} onJump={onJump} />;
+  return (
+    <Revision
+      key={`${briefId}:${interpretation.revision}`}
+      interpretation={interpretation}
+      done={briefStatus === 'done'}
+      rejected={rejected}
+      focused={focused}
+      onRespond={onRespond}
+      onJump={onJump}
+    />
+  );
 }
 
 function Waiting({ relativePath }: { relativePath: string }) {
@@ -127,12 +141,14 @@ function Waiting({ relativePath }: { relativePath: string }) {
 function Revision({
   interpretation: i,
   done,
+  rejected,
   focused,
   onRespond,
   onJump,
 }: {
   interpretation: Interpretation;
   done: boolean;
+  rejected: string | undefined;
   focused: number | null;
   onRespond: (feedback: NewFeedback) => Promise<boolean>;
   onJump: (index: number, element: InterpElement) => void;
@@ -167,9 +183,16 @@ function Revision({
         <Caption1 className={styles.muted}>
           {t('interp.revision', { n: String(i.revision) })}
           {i.agent ? ` · ${t('interp.by', { agent: i.agent })}` : ''}
+          {i.via === 'file' ? ` · ${t('interp.viaFile')}` : ''}
           {i.written_at ? ` · ${formatTime(i.written_at, language)}` : ''}
         </Caption1>
       </div>
+      {rejected && (
+        <Caption1 className={styles.warn} data-testid="interp-rejected">
+          <Warning16Regular />
+          {rejected}
+        </Caption1>
+      )}
       <Text className={styles.text} data-testid="interp-summary">
         {i.summary}
       </Text>
@@ -240,7 +263,7 @@ function Revision({
               <Textarea
                 size="small"
                 resize="vertical"
-                disabled={done}
+                disabled={done || Boolean(rejected)}
                 value={answers[k] ?? ''}
                 placeholder={t('interp.answerPlaceholder')}
                 onChange={(_e, d) => setAnswers((prev) => ({ ...prev, [k]: d.value }))}
@@ -261,7 +284,7 @@ function Revision({
         </div>
       )}
 
-      {!done && (
+      {!done && !rejected && (
         <>
           <Caption1 className={shell.fieldLabel}>{t('interp.note')}</Caption1>
           <Textarea size="small" resize="vertical" value={note} placeholder={t('interp.notePlaceholder')} onChange={(_e, d) => setNote(d.value)} data-testid="interp-note" />

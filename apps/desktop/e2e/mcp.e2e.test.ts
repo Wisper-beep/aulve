@@ -104,8 +104,13 @@ describe.skipIf(!canRunE2e)('MCP e2e (needs uv and a build)', () => {
     expect(active.brief.id).toBe('b-0001');
     expect(active.annotations.map((a) => a.id)).toEqual(['a-0001']);
 
-    await call('aulve_update_brief_status', { id: 'b-0001', status: 'done' });
-    await waitFor('status shown', () => page.getByTestId('brief-view').getByTestId('brief-status').getAttribute('data-status'), (v) => v === 'done');
+    // Status is the person's: marking done and reopening in the app is what the agent reads.
+    const agentSees = () => call<{ brief: { status: string } }>('aulve_get_brief', { id: 'b-0001' }).then((r) => r.brief.status);
+    await page.getByTestId('brief-done').click();
+    await waitFor('done over MCP', agentSees, (v) => v === 'done');
+    await page.getByTestId('brief-reopen').click();
+    await waitFor('reopened over MCP', agentSees, (v) => v === 'sent');
+    expect(await page.getByTestId('brief-view').getByTestId('brief-status').getAttribute('data-status')).toBe('sent');
   });
 
   it('mentions the MCP server in the guidance copied with a brief', async () => {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TimelineSpec } from '@aulve/core';
@@ -9,7 +9,7 @@ import type { MediaItem, OpenProject, UiState } from '../src/shared/api.js';
 import { EMPTY_UI } from '../src/main/ui-state.js';
 import { type McpBackend, createAulveMcpServer } from '../src/main/mcp/tools.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
-import { createBrief, getBrief, markBriefSent } from '../src/main/project/brief-store.js';
+import { createBrief, getBrief, markBriefSent, updateBrief } from '../src/main/project/brief-store.js';
 import { writeFeedback } from '../src/main/project/interpretation-store.js';
 import { createProject, writeManifest } from '../src/main/project/project-store.js';
 
@@ -93,7 +93,6 @@ describe('MCP tools', () => {
       'aulve_list_media',
       'aulve_project_info',
       'aulve_resolve_address',
-      'aulve_update_brief_status',
       'aulve_write_interpretation',
     ]);
     expect(tools.find((t) => t.name === 'aulve_list_media')?.annotations?.readOnlyHint).toBe(true);
@@ -143,7 +142,7 @@ describe('MCP tools', () => {
     expect(annotations).toHaveLength(1);
   });
 
-  it('reads briefs with their annotations, picks the active one and updates status', async () => {
+  it('reads briefs with their annotations, picks the active one and leaves status to the person', async () => {
     expect(await call('aulve_get_active_brief')).toMatchObject({ brief: null });
     await addAnnotation(project!, { media: 'm1', kind: 'range', at: '1s..2s', mark: 'keep' }, opts);
     await addAnnotation(project!, { media: 'm1', kind: 'comment', at: '1s05f', text: '慢一点' }, opts);
@@ -165,9 +164,12 @@ describe('MCP tools', () => {
     const { briefs } = await call<{ briefs: Array<{ id: string; status: string }> }>('aulve_list_briefs');
     expect(briefs.map((x) => `${x.id}:${x.status}`)).toEqual(['b-0001:sent', 'b-0002:draft']);
 
-    expect(await call('aulve_update_brief_status', { id: 'b-0001', status: 'done' })).toMatchObject({ brief: { status: 'done' } });
-    expect(changes).toContain('briefs');
-    expect(await callError('aulve_update_brief_status', { id: 'b-0001', status: 'confirmed' })).toMatch(/invalid|Invalid/);
+    // No tool changes a brief's status: the person marks it done in the app, and it is no longer picked up.
+    expect(await callError('aulve_update_brief_status', { id: 'b-0001', status: 'done' })).toMatch(/not found/i);
+    await updateBrief(project!, 'b-0001', { status: 'done' }, opts);
+    ui = { ...ui, activeBrief: null };
+    expect(await call('aulve_get_active_brief')).toMatchObject({ brief: null });
+    expect(await call('aulve_get_brief', { id: 'b-0001' })).toMatchObject({ brief: { status: 'done' } });
     expect(await callError('aulve_get_brief', { id: 'b-0042' })).toMatch(/^E_UNKNOWN_BRIEF/);
   });
 
@@ -194,7 +196,7 @@ describe('MCP tools', () => {
     const started = Date.now();
     const waiting = call<Record<string, unknown>>('aulve_get_interpretation_feedback', { brief: 'b-0001', wait_seconds: 10 });
     await new Promise((r) => setTimeout(r, 300));
-    await writeFeedback(project!, 'b-0001', { revision: 1, decision: 'revise', note: '慢一点', answers: [{ question: 1, text: '保留' }] });
+    await writeFeedback(project!, 'b-0001', { revision: 1, decision: 'revise', note: '慢一点', answers: [{ question: 1, text: '保留' }] }, opts);
     const fb = await waiting;
     expect(Date.now() - started).toBeLessThan(5000);
     expect(fb).toMatchObject({
@@ -211,7 +213,7 @@ describe('MCP tools', () => {
     expect(second.interpretation.revision).toBe(2);
     expect(second.interpretation.history).toHaveLength(1);
     expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'waiting', revision: 2 });
-    await writeFeedback(project!, 'b-0001', { revision: 2, decision: 'confirmed' });
+    await writeFeedback(project!, 'b-0001', { revision: 2, decision: 'confirmed' }, opts);
     expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'answered', decision: 'confirmed', brief_status: 'confirmed' });
     expect((await getBrief(project!, 'b-0001')).status).toBe('confirmed');
   });
@@ -225,6 +227,19 @@ describe('MCP tools', () => {
     expect(await callError('aulve_write_interpretation', { brief: 'b-0001', summary: 'x', elements: [{ kind: 'marker', at: '9s' }] })).toMatch(/^E_BAD_INTERPRETATION: elements\[0\]/);
     expect(await callError('aulve_write_interpretation', { brief: 'b-0042', summary: 'x' })).toMatch(/^E_UNKNOWN_BRIEF/);
     expect(await callError('aulve_get_interpretation_feedback', { brief: 'b-0001', wait_seconds: 120 })).toMatch(/50/);
+  });
+
+  it('tells an agent that its direct write to the file was not taken', async () => {
+    await createBrief(project!, { title: '推镜头', goal: 'replicate', sources: [{ media: 'm1', range: '1s..2s' }] }, opts);
+    await call('aulve_write_interpretation', { brief: 'b-0001', summary: 'x' });
+    await writeFile(join(project!.dir, 'interpretations', 'b-0001.interp.json'), JSON.stringify({ schema: 'aulve.interp/1', brief: 'b-0001', summary: 'y', elements: [{ kind: 'marker', at: '9s' }] }));
+    const err = await callError('aulve_get_interpretation_feedback', { brief: 'b-0001' });
+    expect(err).toMatch(/^E_BAD_INTERPRETATION: elements\[0\]/);
+    expect(err).toContain('revision 1 is still current');
+    expect(await call('aulve_get_brief', { id: 'b-0001' })).toMatchObject({ interpretation: { rejected: expect.stringContaining('E_BAD_INTERPRETATION') } });
+    // A good write over MCP replaces it.
+    expect(await call('aulve_write_interpretation', { brief: 'b-0001', summary: 'z' })).toMatchObject({ interpretation: { revision: 2, via: 'mcp' } });
+    expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'waiting', revision: 2 });
   });
 
   it('says when no project is open', async () => {

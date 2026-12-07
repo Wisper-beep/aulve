@@ -29,7 +29,7 @@ import {
 import { z } from 'zod';
 import type { ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
-import { briefPath, briefRelativePath, getBrief, listBriefs, updateBrief } from '../project/brief-store.js';
+import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
 import { getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
 
 /** What the tools need from the app. */
@@ -68,7 +68,7 @@ const LAYOUT = {
   'media/': 'media copied into the project (linked media stay where they are)',
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
   'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1)',
-  'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation',
+  'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
   'analysis/': 'analysis results (rebuildable)',
   '.aulve/': 'app cache; do not edit',
 };
@@ -142,10 +142,10 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     const guidance = briefGuidance(brief, { language: b.language(), projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
     let interpretation: unknown = null;
     try {
-      const i = await getInterpretation(p, brief.id);
+      const i = await getInterpretation(p, brief.id, storeOptions(p));
       if (i) interpretation = { revision: i.revision, summary: i.summary, feedback: i.feedback?.revision === i.revision ? i.feedback.decision : null, path: interpretationPath(p.dir, brief.id) };
     } catch (e) {
-      interpretation = { unreadable: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
+      interpretation = { rejected: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
     }
     return { brief, path: briefPath(p.dir, brief.id), annotations, interpretation, guidance };
   };
@@ -405,23 +405,6 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
-    'aulve_update_brief_status',
-    {
-      title: 'Update brief status',
-      description: 'Mark a brief done when the work is finished, or back to sent. "confirmed" is set by the person in the app, "interpreted" by the interpretation tools.',
-      inputSchema: { id: z.string(), status: z.enum(['sent', 'done']) },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    ({ id, status }) =>
-      run(async () => {
-        const p = requireProject();
-        const updated = await updateBrief(p, id, { status }, storeOptions(p));
-        b.changed.briefs();
-        return { brief: updated };
-      }),
-  );
-
-  server.registerTool(
     'aulve_write_interpretation',
     {
       title: 'Write interpretation',
@@ -438,7 +421,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         elements: z
           .array(
             z.looseObject({
-              kind: z.enum(INTERP_ELEMENT_KINDS),
+              kind: z.enum(INTERP_ELEMENT_KINDS).optional().describe('Leave out for a plain span or moment: an "at" range becomes range, a single address marker'),
               at: z.string().optional().describe('Frame address or range, e.g. 01s00f..01s24f. An m1@ prefix or "media" picks the media; otherwise the brief\'s first source'),
               media: z.string().optional(),
               label: z.string().max(500).optional(),
@@ -498,7 +481,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         const p = requireProject();
         const deadline = Date.now() + wait_seconds * 1000;
         for (;;) {
-          const view = feedbackView(p.dir, await getBrief(p, id), await getInterpretation(p, id));
+          const view = feedbackView(p.dir, await getBrief(p, id), await getInterpretation(p, id, storeOptions(p)));
           const remaining = deadline - Date.now();
           if (view.status !== 'waiting' || remaining <= 0 || extra.signal.aborted || b.project()?.dir !== p.dir) return view;
           await pause(Math.min(FEEDBACK_POLL_MS, remaining), extra.signal);
@@ -526,7 +509,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const NEXT_STEP: Record<'confirmed' | 'revise' | 'rejected', (revision: number) => string> = {
-  confirmed: (n) => `The person confirmed revision ${n}. Go ahead; where a question is unanswered, follow your assumptions. When the work is finished, mark the brief done with aulve_update_brief_status.`,
+  confirmed: (n) => `The person confirmed revision ${n}. Go ahead; where a question is unanswered, follow your assumptions. When the work is finished, tell the person in the chat; they mark the brief done in Aulve.`,
   revise: (n) => `The person asked for changes to revision ${n}. Address the note and the answers, write revision ${n + 1} with aulve_write_interpretation, and wait for feedback again before changing anything.`,
   rejected: (n) => `The person rejected revision ${n}. Re-read the brief with aulve_get_brief, ask in the chat if something is unclear, then write a new revision.`,
 };

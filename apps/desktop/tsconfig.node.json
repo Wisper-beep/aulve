@@ -10,10 +10,12 @@
     "electron.vite.config.ts",
     "vitest.config.ts",
     "vitest.e2e.config.ts",
+    "vitest.acceptance.config.ts",
     "src/main",
     "src/preload",
     "src/shared",
     "test",
-    "e2e"
+    "e2e",
+    "acceptance"
   ]
 }

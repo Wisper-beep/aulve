@@ -19,6 +19,9 @@ export const INTERPRETATIONS_DIR = 'interpretations';
 export const INTERP_ELEMENT_KINDS = ['range', 'marker', 'camera_path', 'easing', 'region', 'text', 'color', 'beat_align'] as const;
 export type InterpElementKind = (typeof INTERP_ELEMENT_KINDS)[number];
 
+export const INTERP_SOURCES = ['mcp', 'file'] as const;
+export type InterpSource = (typeof INTERP_SOURCES)[number];
+
 /** confirmed: go ahead. revise: adjust as the note says and write a new revision. rejected: start over. */
 export const FEEDBACK_DECISIONS = ['confirmed', 'revise', 'rejected'] as const;
 export type FeedbackDecision = (typeof FEEDBACK_DECISIONS)[number];
@@ -93,6 +96,8 @@ export const InterpretationSchema = z.looseObject({
   revision: z.number().int().min(1).default(1),
   /** Who wrote it, e.g. the MCP client name. */
   agent: z.string().max(200).optional(),
+  /** How this revision arrived: over MCP, or as a file the agent wrote directly. */
+  via: z.enum(INTERP_SOURCES).optional(),
   summary: z.string().trim().min(1).max(4000),
   elements: z.array(InterpElementSchema).max(200).default([]),
   assumptions: lines.default([]),
@@ -139,6 +144,27 @@ export type NewFeedback = z.input<typeof NewFeedbackSchema>;
 
 export function interpretationFileName(briefId: string): string {
   return `${briefId}.interp.json`;
+}
+
+/**
+ * Fill in `kind` for elements that leave it out but give a time: a range
+ * (`A..B`) is a `range`, a single address a `marker`. Applied to what an agent
+ * writes, over MCP or to the file, before validation. Other values pass through.
+ */
+export function withElementKinds(doc: unknown): unknown {
+  const list = doc && typeof doc === 'object' ? (doc as { elements?: unknown }).elements : undefined;
+  if (!Array.isArray(list)) return doc;
+  const elements = list.map((e: unknown) => {
+    if (!e || typeof e !== 'object' || 'kind' in e) return e;
+    const at = (e as { at?: unknown }).at;
+    return typeof at === 'string' && at.trim() ? { kind: at.includes('..') ? 'range' : 'marker', ...e } : e;
+  });
+  return { ...(doc as object), elements };
+}
+
+/** Written next to an interpretation file an agent wrote directly when Aulve could not take it. */
+export function interpretationErrorFileName(briefId: string): string {
+  return `${briefId}.interp.error.json`;
 }
 
 export function interpretationJsonSchema(): unknown {

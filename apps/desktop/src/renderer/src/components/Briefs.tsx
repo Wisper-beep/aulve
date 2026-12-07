@@ -2,7 +2,7 @@
  * Briefs: the list in the side panel and the read view in the inspector.
  */
 import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
+import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus } from '@aulve/core';
 import type { ReactNode } from 'react';
 import type { Annotation, Brief, BriefListing } from '../../../shared/api';
@@ -117,6 +117,7 @@ export function BriefView({
   onEdit,
   onSend,
   onMarkDone,
+  onReopen,
   onOpenAnnotation,
   children,
 }: {
@@ -126,6 +127,8 @@ export function BriefView({
   onEdit: () => void;
   onSend: () => void;
   onMarkDone: () => void;
+  /** Take a brief marked done back to the agent (back to draft if it was never sent). */
+  onReopen: () => void;
   onOpenAnnotation: (a: Annotation) => void;
   /** The agent's interpretation, shown under the actions. */
   children?: ReactNode;
@@ -168,7 +171,11 @@ export function BriefView({
         <Button size="small" appearance={brief.status === 'draft' ? 'primary' : 'secondary'} icon={brief.status === 'draft' ? <Bot20Regular /> : <Copy16Regular />} onClick={onSend} data-testid="brief-view-send">
           {brief.status === 'draft' ? t('brief.send') : t('brief.copyAgain')}
         </Button>
-        {brief.status !== 'done' && (
+        {brief.status === 'done' ? (
+          <Button size="small" appearance="subtle" icon={<ArrowUndo16Regular />} onClick={onReopen} data-testid="brief-reopen">
+            {t('brief.reopen')}
+          </Button>
+        ) : (
           <Button size="small" appearance="subtle" icon={<CheckmarkCircle16Regular />} onClick={onMarkDone} data-testid="brief-done">
             {t('brief.markDone')}
           </Button>

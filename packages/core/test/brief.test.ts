@@ -72,8 +72,19 @@ describe('brief guidance', () => {
   it('has an English version', () => {
     const text = briefGuidance(brief, { ...o, language: 'en' });
     expect(text).toContain('Please work on Aulve brief b-0001');
-    expect(text).toContain('Wait for my confirmation');
+    expect(text).toContain('wait for my confirmation');
     expect(text).not.toContain('MCP');
+  });
+
+  it('offers writing the interpretation file directly, with or without MCP', () => {
+    for (const language of ['zh-CN', 'en'] as const) {
+      for (const mcpUrl of [undefined, 'http://127.0.0.1:47821/mcp']) {
+        const text = briefGuidance(brief, { ...o, language, ...(mcpUrl && { mcpUrl }) });
+        expect(text).toContain('interpretations/b-0001.interp.json');
+        expect(text).toContain('interpretations/b-0001.interp.error.json');
+        expect(text).toContain('"schema": "aulve.interp/1"');
+      }
+    }
   });
 
   it('mentions the MCP tools only while the server runs', () => {
@@ -82,11 +93,11 @@ describe('brief guidance', () => {
     expect(zh).toContain('aulve_get_brief');
     expect(zh).toContain('aulve_write_interpretation');
     expect(zh).toContain('aulve_get_interpretation_feedback');
-    expect(zh).toContain('如果没有连接');
+    expect(zh).toContain('没有连接时');
     const en = briefGuidance(brief, { ...o, language: 'en', mcpUrl: 'http://127.0.0.1:47821/mcp' });
     expect(en).toContain('aulve_get_selection');
     expect(en).toContain('aulve_write_interpretation');
-    expect(briefGuidance(brief, { ...o, language: 'en' })).not.toContain('interpretation');
+    expect(briefGuidance(brief, { ...o, language: 'en' })).not.toContain('aulve_write_interpretation');
   });
 });
 

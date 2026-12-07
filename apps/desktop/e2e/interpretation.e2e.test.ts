@@ -142,13 +142,13 @@ describe.skipIf(!canRunE2e)('interpretation e2e (needs uv and a build)', () => {
     await waitFor('confirmed', briefStatus, (v) => v === 'confirmed');
     expect(await card().getAttribute('data-state')).toBe('confirmed');
 
-    // The agent finishes; the response form goes away.
-    await call('aulve_update_brief_status', { id: 'b-0001', status: 'done' });
+    // The agent finishes and says so; the person marks the brief done and the response form goes away.
+    await page.getByTestId('brief-done').click();
     await waitFor('done', briefStatus, (v) => v === 'done');
     await waitFor('no form', () => page.getByTestId('interp-confirm').count(), (n) => n === 0);
   });
 
-  it('shows an interpretation file written by hand and follows edits to it', async () => {
+  it('takes interpretation files an agent writes directly like MCP writes', async () => {
     const created = await session.api((a) => a.briefs.create({ title: '手写理解', goal: 'analyze', sources: [{ media: 'm1', range: '0s..1s' }] }));
     if (!created.ok) throw new Error(JSON.stringify(created));
     await session.api((a) => a.briefs.send('b-0002'));
@@ -159,14 +159,40 @@ describe.skipIf(!canRunE2e)('interpretation e2e (needs uv and a build)', () => {
     const dir = join(session.projectDir, 'interpretations');
     await mkdir(dir, { recursive: true });
     const file = join(dir, 'b-0002.interp.json');
-    const doc = { schema: 'aulve.interp/1', brief: 'b-0002', summary: '只分析，不修改。', questions: ['要导出联系表吗？'] };
-    await writeFile(file, `${JSON.stringify(doc, null, 2)}\n`);
+    const write = (doc: unknown) => writeFile(file, typeof doc === 'string' ? doc : `${JSON.stringify(doc, null, 2)}\n`);
+
+    // A first revision: shown, timed elements on the timeline, the brief moves like an MCP write.
+    await write({ schema: 'aulve.interp/1', brief: 'b-0002', summary: '只分析，不修改。', questions: ['要导出联系表吗？'], elements: [{ kind: 'marker', at: '0.5s', label: '镜头切换' }] });
     await waitFor('hand-written shown', () => page.getByTestId('interp-summary').innerText().catch(() => ''), (t) => t.includes('只分析'));
-    await writeFile(file, `${JSON.stringify({ ...doc, summary: '只分析，顺便统计镜头数。' }, null, 2)}\n`);
-    await waitFor('edit shown', () => page.getByTestId('interp-summary').innerText(), (t) => t.includes('统计镜头数'));
-    // The status in the brief file is the agent's job when it writes by hand; responding still works.
+    await waitFor('status follows', briefStatus, (v) => v === 'interpreted');
+    await waitFor('timeline lane', marks, (v) => v === '0:15-15');
+    expect(await interpFile('b-0002')).toMatchObject({ revision: 1, via: 'file', elements: [{ media: 'm1', at: '00s15f', frames: [15, 15] }] });
+
+    // The agent rewrites the file (keeping the fields it read): the next revision.
+    await write({ ...(await interpFile('b-0002')), summary: '只分析，顺便统计镜头数。' });
+    await waitFor('revision 2', () => card().getAttribute('data-revision'), (v) => v === '2');
+    expect(await page.getByTestId('interp-summary').innerText()).toContain('统计镜头数');
+
+    // A file cannot confirm itself.
+    await write({ ...(await interpFile('b-0002')), feedback: { revision: 2, decision: 'confirmed', at: new Date().toISOString() } });
+    await waitFor('forged feedback removed', async () => (await interpFile('b-0002')).feedback === undefined, (v) => v);
+    expect(await briefStatus()).toBe('interpreted');
+    expect(await card().getAttribute('data-state')).toBe('review');
+
+    // A write Aulve cannot take: the reason is shown and next to the file; responses wait.
+    await write({ schema: 'aulve.interp/1', brief: 'b-0002', summary: '写错了', elements: [{ kind: 'marker', at: '9s' }] });
+    await page.getByTestId('interp-rejected').waitFor();
+    expect(await page.getByTestId('interp-rejected').innerText()).toContain('elements[0]');
+    expect(await page.getByTestId('interp-confirm').count()).toBe(0);
+    expect(await card().getAttribute('data-revision')).toBe('2');
+    expect(JSON.parse(await readFile(join(dir, 'b-0002.interp.error.json'), 'utf8'))).toMatchObject({ error: { code: 'E_BAD_INTERPRETATION' } });
+
+    // Fixed: revision 3, the person can respond again.
+    await write({ schema: 'aulve.interp/1', brief: 'b-0002', summary: '只分析，统计镜头数并导出联系表。', questions: ['联系表每行几帧？'] });
+    await waitFor('revision 3', () => card().getAttribute('data-revision'), (v) => v === '3');
+    expect(await page.getByTestId('interp-rejected').count()).toBe(0);
     await page.getByTestId('interp-confirm').click();
     await waitFor('confirmed', briefStatus, (v) => v === 'confirmed');
-    expect((await interpFile('b-0002')).feedback).toMatchObject({ revision: 1, decision: 'confirmed' });
+    expect((await interpFile('b-0002')).feedback).toMatchObject({ revision: 3, decision: 'confirmed' });
   });
 });

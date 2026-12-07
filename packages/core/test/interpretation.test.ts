@@ -6,6 +6,7 @@ import {
   NewInterpretationSchema,
   interpretationFileName,
   interpretationJsonSchema,
+  withElementKinds,
 } from '../src/index.js';
 
 describe('interpretation schema', () => {
@@ -55,5 +56,17 @@ describe('interpretation schema', () => {
   it('names files after the brief and exports a JSON schema', () => {
     expect(interpretationFileName('b-0007')).toBe('b-0007.interp.json');
     expect(JSON.stringify(interpretationJsonSchema())).toContain('camera_path');
+  });
+
+  it('infers the kind of elements that only give a time', () => {
+    const doc = withElementKinds({ summary: 'x', elements: [{ at: '01s00f..01s29f', label: '推近' }, { at: 'm1@02s00f' }, { label: '没有时间' }, { kind: 'color', at: '00s00f..00s01f' }] });
+    expect((doc as { elements: unknown[] }).elements).toEqual([
+      { kind: 'range', at: '01s00f..01s29f', label: '推近' },
+      { kind: 'marker', at: 'm1@02s00f' },
+      { label: '没有时间' },
+      { kind: 'color', at: '00s00f..00s01f' },
+    ]);
+    expect(NewInterpretationSchema.safeParse(doc).success).toBe(false);
+    expect(withElementKinds('not an object')).toBe('not an object');
   });
 });
