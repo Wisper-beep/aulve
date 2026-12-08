@@ -58,6 +58,7 @@ import {
   interpretationFileName,
 } from '@aulve/core';
 import type {
+  AnalysisTask,
   Brief,
   BriefListing,
   EngineState,
@@ -73,6 +74,7 @@ import type {
   NewFeedback,
   OpenProject,
   Result,
+  ScanResult,
   Selection,
   Settings,
   UiState,
@@ -212,6 +214,47 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   }, [project, t]);
 
   const active = media.find((m) => m.ref.id === activeId) ?? null;
+
+  // The active media's scan, reloaded when a scan of it finishes (started here or by the agent).
+  const [scan, setScan] = useState<ScanResult | null>(null);
+  const [scanTask, setScanTask] = useState<AnalysisTask | null>(null);
+  const [scanShown, setScanShown] = useState(true);
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
+  const fingerprint = active?.ref.fingerprint;
+  useEffect(() => {
+    setScan(null);
+    setScanTask(null);
+    const dir = project?.dir;
+    if (!dir || !activeId) return;
+    let live = true;
+    const load = () =>
+      void api.analysis.result(activeId, 'scan').then((r) => {
+        if (live) setScan(r as ScanResult | null);
+      });
+    const running = (task: AnalysisTask) => task.kind === 'scan' && task.meta.media === activeId && task.meta.project === dir && (task.state === 'queued' || task.state === 'running');
+    load();
+    void api.analysis.list().then((list) => {
+      if (live) setScanTask((current) => current ?? list.filter(running).at(-1) ?? null);
+    });
+    const off = api.analysis.onTask((task) => {
+      if (task.kind !== 'scan' || task.meta.media !== activeId || task.meta.project !== dir) return;
+      if (running(task)) setScanTask(task);
+      else setScanTask((current) => (current?.taskId === task.taskId ? null : current));
+      if (task.state === 'done') load();
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [project?.dir, activeId, fingerprint]);
+  const startScan = useCallback(async () => {
+    if (!activeId) return;
+    const r = await api.analysis.start({ media: activeId, kind: 'scan' });
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    setScanShown(true);
+    if (r.value.state === 'queued' || r.value.state === 'running') setScanTask(r.value);
+  }, [activeId, t]);
 
   // Briefs of the project, reloaded whenever a brief file changes.
   const reloadBriefs = useCallback(() => {
@@ -519,7 +562,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const actionsRef = useRef({ addRange, addComment, deleteAnnotation, openComposer });
   actionsRef.current = { addRange, addComment, deleteAnnotation, openComposer };
 
-  // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Home/End,
+  // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Up/Down jump between shots (after a scan), Home/End,
   // I/O set the selection's in/out points at the current frame. Annotation
   // tools V/R/P/A/D, M annotates the selection, C adds a note, Del deletes.
   // Esc steps back: drawing tool -> selected annotation -> selection.
@@ -578,6 +621,18 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
         if (uiRef.current.tool !== 'select') setTool('select');
         else if (uiRef.current.selectedAnn) setSelectedAnn(null);
         else setSelection(null);
+        return;
+      }
+      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && scanRef.current && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Previous / next shot start or transition start, from the scan.
+        const s = scanRef.current;
+        const points = [...new Set([...s.shots.map((x) => x.start), ...s.transitions.map((x) => x.start)])].sort((a, b) => a - b);
+        const f = frameRef.current;
+        const target = e.key === 'ArrowDown' ? points.find((p) => p > f) : (points.filter((p) => p < f).at(-1) ?? 0);
+        e.preventDefault();
+        if (target === undefined) return;
+        setPlaying(false);
+        setFrame(target);
         return;
       }
       const step = e.shiftKey ? 10 : 1;
@@ -794,6 +849,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       setPlaying(false);
                       setFrame(m.start);
                     }}
+                    scan={scan}
+                    scanTask={scanTask}
+                    scanShown={scanShown}
+                    onScan={() => void startScan()}
+                    onToggleScan={() => setScanShown((v) => !v)}
                   />
                 ) : (
                   <section className={styles.pane}>

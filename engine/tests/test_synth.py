@@ -2,7 +2,7 @@
 
 The analyses are measured against these truth files, so the files themselves are checked here by
 decoding every clip: frame times, cuts, flashes, fades, impacts, audio onsets, beats and block
-positions. The clips go to a folder whose path has Chinese characters and spaces.
+positions. The clips come from the ``clip_set`` fixture (conftest.py).
 """
 
 from __future__ import annotations
@@ -19,12 +19,6 @@ import pytest
 
 from aulve_engine import media, synth
 from aulve_engine.frameaddr import create_timeline
-
-
-@pytest.fixture(scope="module")
-def clip_set(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, dict[str, Any]]]:
-    folder = tmp_path_factory.mktemp("synth") / "合成 素材"
-    return folder, synth.make_analysis_clips(folder)
 
 
 @cache

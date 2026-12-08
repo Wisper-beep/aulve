@@ -3,6 +3,7 @@ import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
 import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
+import { loadAnalysisResult, loadMarkers } from './analysis/results.js';
 import type { AnalysisTasks } from './analysis/tasks.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
@@ -29,9 +30,9 @@ export interface AppContext {
   watcher: ProjectWatcher | null;
 }
 
-/** Timelines for the project stores. */
+/** Timelines and scan markers for the project stores. */
 export function storeOptionsFor(project: OpenProject): StoreOptions {
-  return { timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline };
+  return { timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline, markers: (mediaId) => loadMarkers(project, mediaId) };
 }
 
 /** Switch the open project: watch its folders for changes made outside the app. */
@@ -85,6 +86,7 @@ export function mcpBackend(ctx: AppContext): McpBackend {
     agentName: () => ctx.mcp?.getState().client?.name,
     tasks: ctx.tasks,
     probe: (project, mediaId) => probeMedia(project, mediaId, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
+    markers: (project, mediaId) => loadMarkers(project, mediaId),
     changed: {
       annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
       briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
@@ -279,6 +281,9 @@ export function registerIpc(ctx: AppContext): void {
     asResult(() => ctx.tasks.start(requireProject(ctx), { media: String(request?.media), kind: String(request?.kind), params: request?.params && typeof request.params === 'object' ? request.params : {} }, 'app')),
   );
   ipcMain.handle(IPC.analysisCancel, (_e, taskId: string) => asResult(() => ctx.tasks.cancel(String(taskId))));
+  ipcMain.handle(IPC.analysisResult, async (_e, mediaId: string, kind: string) =>
+    ctx.currentProject ? loadAnalysisResult(ctx.currentProject, String(mediaId), String(kind)) : null,
+  );
   ctx.tasks.onUpdate((task) => {
     if (ctx.currentProject && task.meta.project === ctx.currentProject.dir) ctx.window()?.webContents.send(IPC.analysisTaskEvent, task);
   });

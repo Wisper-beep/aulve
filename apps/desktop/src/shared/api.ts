@@ -200,6 +200,18 @@ export interface AnalysisTask {
   error?: AulveErrorInfo;
 }
 
+/** What the window draws from a scan result (engine/src/aulve_engine/analyses/scan.py). */
+export interface ScanResult {
+  frames: number;
+  cuts: Array<{ frame: number; at: string; score: number }>;
+  transitions: Array<{ kind: 'dissolve' | 'fade' | 'black'; start: number; end: number; at: string }>;
+  flashes: Array<{ start: number; end: number; at: string }>;
+  shots: Array<{ index: number; start: number; end: number; motion: number }>;
+  motionPeaks: Array<{ frame: number; at: string; energy: number }>;
+  markers: Record<string, number>;
+  motion: { values: number[]; p95: number; max: number };
+}
+
 export interface AnalysisRequest {
   media: string;
   kind: string;
@@ -296,6 +308,8 @@ export interface AulveApi {
     list(): Promise<AnalysisTask[]>;
     start(request: AnalysisRequest): Promise<Result<AnalysisTask>>;
     cancel(taskId: string): Promise<Result<AnalysisTask>>;
+    /** The cached result of `kind` (default parameters) for a media of the open project, or null. */
+    result(mediaId: string, kind: string): Promise<Record<string, unknown> | null>;
     /** Every change of a task (started, progress, finished), from the app or an agent. */
     onTask(listener: (task: AnalysisTask) => void): () => void;
   };
@@ -369,6 +383,7 @@ export const IPC = {
   analysisList: 'analysis:list',
   analysisStart: 'analysis:start',
   analysisCancel: 'analysis:cancel',
+  analysisResult: 'analysis:result',
   analysisTaskEvent: 'analysis:task-event',
   projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',

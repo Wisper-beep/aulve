@@ -1,6 +1,7 @@
 /**
  * Timeline: ruler labelled with canonical frame addresses, an annotation lane,
- * a lane for the agent's interpretation (when a brief with one is open), audio
+ * a lane for the agent's interpretation (when a brief with one is open), a lane
+ * with the scan (shots, cuts, transitions, flashes, motion and its peaks), audio
  * waveform, playhead and a frame-snapped range selection.
  *
  * The horizontal axis is real time; every frame sits at its own timestamp, so
@@ -8,11 +9,11 @@
  * with wavesurfer.js because selection snapping and the address ruler are
  * frame-based, while wavesurfer's model is time-based.
  */
-import { Button, Caption1, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowMaximize20Regular, Dismiss16Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
+import { Button, Caption1, Spinner, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MediaPeaks, MediaTimeline, Selection } from '../../../shared/api';
+import type { AnalysisTask, MediaPeaks, MediaTimeline, ScanResult, Selection } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
@@ -24,12 +25,16 @@ const RULER = 24;
 const LANE = 14;
 /** Interpretation lane under the annotation lane, only while there is something to show. */
 const INTERP_LANE = 14;
+/** Scan lane under those, while a scan is shown. */
+const SCAN_LANE = 18;
 const MIN_LABEL_GAP = 96;
+const SCAN_COLORS = { dissolve: '#3fb6a8', fade: '#101010', flash: '#ffffff', peak: '#e8b931' };
 
 const useStyles = makeStyles({
   body: { position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'text', touchAction: 'none' },
   canvas: { position: 'absolute', inset: 0, width: '100%', height: '100%' },
   sel: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap' },
+  scanButton: { minWidth: 0, flexShrink: 0, whiteSpace: 'nowrap' },
   spacer: { flexGrow: 1 },
 });
 
@@ -51,6 +56,36 @@ export interface TimelineProps {
   /** Changes when the theme does, so the canvas is drawn again in the new colors. */
   theme?: string;
   onSelectInterpretation?: (mark: InterpMark) => void;
+  /** The media's scan (default parameters), once there is one. */
+  scan?: ScanResult | null;
+  /** A scan of this media that is queued or running. */
+  scanTask?: AnalysisTask | null;
+  scanShown?: boolean;
+  onScan?: () => void;
+  onToggleScan?: () => void;
+}
+
+/** A clickable event of the scan lane, named as in frame addresses (@cut2). */
+export interface ScanEvent {
+  name: string;
+  kind: 'cut' | 'dissolve' | 'fade' | 'flash' | 'peak';
+  start: number;
+  end: number;
+}
+
+/** The scan's events in drawing order (ranges first, so points stay on top). */
+export function scanEvents(scan: ScanResult): ScanEvent[] {
+  const out: ScanEvent[] = [];
+  let dissolves = 0;
+  let fades = 0;
+  for (const t of scan.transitions) {
+    const dissolve = t.kind === 'dissolve';
+    out.push({ name: dissolve ? `dissolve${++dissolves}` : `fade${++fades}`, kind: dissolve ? 'dissolve' : 'fade', start: t.start, end: t.end });
+  }
+  scan.flashes.forEach((f, i) => out.push({ name: `flash${i + 1}`, kind: 'flash', start: f.start, end: f.end }));
+  scan.motionPeaks.forEach((p, i) => out.push({ name: `peak${i + 1}`, kind: 'peak', start: p.frame, end: p.frame }));
+  scan.cuts.forEach((c, i) => out.push({ name: `cut${i + 1}`, kind: 'cut', start: c.frame, end: c.frame }));
+  return out;
 }
 
 export interface InterpMark {
@@ -96,6 +131,11 @@ export function TimelineView({
   focusedInterp = null,
   theme,
   onSelectInterpretation,
+  scan = null,
+  scanTask = null,
+  scanShown = true,
+  onScan,
+  onToggleScan,
 }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -111,6 +151,11 @@ export function TimelineView({
   const [height, setHeight] = useState(0);
   const [view, setView] = useState<View>({ scale: 100, scroll: 0 });
   const drag = useRef<{ anchor: number; x: number; moved: boolean; shift: boolean } | null>(null);
+  const showScan = scan !== null && scanShown;
+  const events = useMemo(() => (scan ? scanEvents(scan) : []), [scan]);
+  const [hover, setHover] = useState<{ event: ScanEvent; x: number } | null>(null);
+  const interpTop = RULER + LANE;
+  const scanTop = interpTop + (interpretation.length > 0 ? INTERP_LANE : 0);
 
   const minScale = width > 0 ? width / duration : 1;
   const maxScale = Math.max(minScale, 160 / avgFrame); // 160 px per frame at most
@@ -246,7 +291,6 @@ export function TimelineView({
     }
 
     // Interpretation lane: spans as outlined bars, single frames as a dashed line over the whole height.
-    const interpTop = RULER + LANE;
     if (interpretation.length > 0) {
       ctx.fillStyle = colors.ruler;
       ctx.globalAlpha = 0.35;
@@ -285,8 +329,87 @@ export function TimelineView({
       }
     }
 
+    // Scan lane: shots as alternating shades with the motion curve over them, transitions as
+    // ranges, flashes, motion peaks, and cuts as lines (faint ones continue over the waveform).
+    if (scan && showScan) {
+      const top = scanTop;
+      const visibleEnd = Math.min(width, Math.max(endX, 0));
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(0, top, width, SCAN_LANE);
+      ctx.fillStyle = colors.text;
+      for (const shot of scan.shots) {
+        if (shot.index % 2 === 0) continue;
+        const sx0 = x(frameSeconds(tl, shot.start));
+        const sx1 = x(frameEndSeconds(tl, shot.end));
+        if (sx1 < 0 || sx0 > width) continue;
+        ctx.globalAlpha = 0.07;
+        ctx.fillRect(sx0, top, sx1 - sx0, SCAN_LANE);
+      }
+      const values = scan.motion.values;
+      const top95 = Math.max(scan.motion.p95 * 1.25, 1e-3);
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = colors.wave;
+      for (let px = 0; px < visibleEnd; px++) {
+        const f0 = frameShownAt(tl, timeAtX(px));
+        const f1 = Math.max(f0, frameShownAt(tl, timeAtX(px + 1)));
+        let v = 0;
+        for (let i = f0; i <= f1 && i < values.length; i++) v = Math.max(v, values[i] ?? 0);
+        const h = Math.min(1, v / top95) * (SCAN_LANE - 3);
+        if (h >= 0.5) ctx.fillRect(px, top + SCAN_LANE - 1 - h, 1, h);
+      }
+      ctx.globalAlpha = 1;
+      for (const ev of events) {
+        const ex0 = x(frameSeconds(tl, ev.start));
+        const ex1 = x(frameEndSeconds(tl, ev.end));
+        if (ex1 < -8 || ex0 > width + 8) continue;
+        const hovered = hover?.event.name === ev.name;
+        if (ev.kind === 'dissolve' || ev.kind === 'fade') {
+          const w = Math.max(3, ex1 - ex0);
+          if (ev.kind === 'dissolve') {
+            const g = ctx.createLinearGradient(ex0, 0, ex0 + w, 0);
+            g.addColorStop(0, 'rgba(63, 182, 168, 0.1)');
+            g.addColorStop(1, 'rgba(63, 182, 168, 0.75)');
+            ctx.fillStyle = g;
+          } else {
+            ctx.fillStyle = SCAN_COLORS.fade;
+            ctx.globalAlpha = 0.75;
+          }
+          ctx.fillRect(ex0, top + 2, w, SCAN_LANE - 4);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = ev.kind === 'dissolve' ? SCAN_COLORS.dissolve : colors.text;
+          ctx.lineWidth = hovered ? 2 : 1;
+          ctx.strokeRect(ex0 + 0.5, top + 2.5, w - 1, SCAN_LANE - 5);
+        } else if (ev.kind === 'flash') {
+          const w = Math.max(4, ex1 - ex0);
+          ctx.fillStyle = SCAN_COLORS.flash;
+          ctx.fillRect(ex0, top + 2, w, 6);
+          ctx.strokeStyle = colors.text;
+          ctx.lineWidth = hovered ? 2 : 1;
+          ctx.strokeRect(ex0 + 0.5, top + 2.5, w - 1, 5);
+        } else if (ev.kind === 'peak') {
+          const cx = Math.round((ex0 + ex1) / 2) + 0.5;
+          const r = hovered ? 5 : 4;
+          ctx.fillStyle = SCAN_COLORS.peak;
+          ctx.beginPath();
+          ctx.moveTo(cx - r, top + 1);
+          ctx.lineTo(cx + r, top + 1);
+          ctx.lineTo(cx, top + 1 + r * 1.4);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          const cx = Math.round(ex0);
+          ctx.fillStyle = colors.text;
+          ctx.globalAlpha = 0.3;
+          ctx.fillRect(cx, top + SCAN_LANE, 1, height - top - SCAN_LANE);
+          ctx.globalAlpha = 1;
+          ctx.fillRect(cx - (hovered ? 1 : 0), top, hovered ? 3 : 2, SCAN_LANE);
+        }
+      }
+    }
+
     // Waveform.
-    const waveTop = RULER + LANE + (interpretation.length > 0 ? INTERP_LANE : 0) + 4;
+    const waveTop = scanTop + (showScan ? SCAN_LANE : 0) + 4;
     const waveH = height - waveTop - 4;
     const mid = waveTop + waveH / 2;
     ctx.fillStyle = colors.stroke;
@@ -376,7 +499,45 @@ export function TimelineView({
     ctx.lineTo(cx - 5, 6);
     ctx.closePath();
     ctx.fill();
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme]);
+
+    // The scan event under the pointer: its marker name and address, under the lane.
+    if (hover && showScan) {
+      const ev = hover.event;
+      const text = `@${ev.name} · ${formatFrame(tl, ev.start)}${ev.end > ev.start ? `..${formatFrame(tl, ev.end)}` : ''}`;
+      const tw = ctx.measureText(text).width + 10;
+      const lx = Math.min(Math.max(hover.x - tw / 2, 2), width - tw - 2);
+      const ly = scanTop + SCAN_LANE + 3;
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.92;
+      ctx.fillRect(lx, ly, tw, 17);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 16);
+      ctx.fillStyle = colors.text;
+      ctx.fillText(text, lx + 5, ly + 9);
+    }
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop]);
+
+  /** Scan event under a point of its lane: the nearest within a few pixels, the shortest on a tie. */
+  const scanAt = (px: number): ScanEvent | null => {
+    const xs = (s: number) => (s - view.scroll) * view.scale;
+    let best: ScanEvent | null = null;
+    let bestKey = Number.POSITIVE_INFINITY;
+    for (const ev of events) {
+      const x0 = xs(frameSeconds(tl, ev.start));
+      const x1 = Math.max(xs(frameEndSeconds(tl, ev.end)), x0 + 3);
+      const distance = px < x0 ? x0 - px : px > x1 ? px - x1 : 0;
+      if (distance > 6) continue;
+      const key = distance * 10_000 + (x1 - x0);
+      if (key < bestKey) {
+        best = ev;
+        bestKey = key;
+      }
+    }
+    return best;
+  };
+  const inScanLane = (py: number) => showScan && py >= scanTop && py < scanTop + SCAN_LANE;
 
   /** Interpretation element under a point of its lane: the shortest one that covers it. */
   const interpAt = (px: number): InterpMark | null => {
@@ -432,14 +593,26 @@ export function TimelineView({
         return;
       }
     }
+    if (inScanLane(py)) {
+      const hit = scanAt(px);
+      if (hit) {
+        onFrame(hit.start);
+        return;
+      }
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag.current = { anchor: frameAtX(px), x: px, moved: false, shift: e.shiftKey };
   };
   const onPointerMove = (e: ReactPointerEvent) => {
     const d = drag.current;
-    if (!d) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const px = e.clientX - rect.left;
+    if (!d) {
+      const hit = inScanLane(e.clientY - rect.top) ? scanAt(px) : null;
+      if (hit?.name !== hover?.event.name || (hit && Math.abs(px - (hover?.x ?? px)) > 40)) setHover(hit ? { event: hit, x: px } : null);
+      (e.currentTarget as HTMLElement).style.cursor = hit ? 'pointer' : '';
+      return;
+    }
     if (!d.moved && Math.abs(px - d.x) < 4) return;
     d.moved = true;
     const f = frameAtX(px);
@@ -504,6 +677,7 @@ export function TimelineView({
         <Tooltip content={t('timeline.zoomIn')} relationship="label">
           <Button size="small" appearance="subtle" icon={<ZoomIn20Regular />} onClick={() => zoom(2)} />
         </Tooltip>
+        {onScan && <ScanControl scan={scan} task={scanTask} shown={scanShown} onScan={onScan} onToggle={onToggleScan} />}
         <span className={styles.spacer} />
         {sel ? (
           <>
@@ -527,15 +701,58 @@ export function TimelineView({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerLeave={() => setHover(null)}
         data-testid="timeline"
         data-scale={view.scale}
         data-scroll={view.scroll}
         data-selection={sel ? `${sel.start}-${sel.end}` : ''}
         data-annotations={annotations.length}
         data-interp-marks={interpretation.map((m) => `${m.index}:${m.start}-${m.end}`).join(',')}
+        data-scan-shown={showScan ? 'true' : 'false'}
+        data-scan-top={showScan ? scanTop : ''}
+        data-scan-cuts={scan ? scan.cuts.map((c) => c.frame).join(',') : ''}
+        data-scan-hover={hover && showScan ? hover.event.name : ''}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>
     </section>
+  );
+}
+
+/** Start a scan, follow it, then show or hide its lane. */
+function ScanControl({ scan, task, shown, onScan, onToggle }: { scan: ScanResult | null; task: AnalysisTask | null; shown: boolean; onScan: () => void; onToggle?: () => void }) {
+  const styles = useStyles();
+  const { t } = useI18n();
+  if (task) {
+    const pct = task.state === 'running' && task.progress.fraction !== null ? Math.round(task.progress.fraction * 100) : null;
+    return (
+      <Button size="small" appearance="subtle" disabled className={styles.scanButton} icon={<Spinner size="extra-tiny" />} data-testid="scan-button" data-state="running">
+        {pct === null ? t('timeline.scanWaiting') : t('timeline.scanning', { pct: String(pct) })}
+      </Button>
+    );
+  }
+  if (!scan) {
+    return (
+      <Tooltip content={t('timeline.scanHint')} relationship="description">
+        <Button size="small" appearance="subtle" className={styles.scanButton} icon={<FilmstripSplit20Regular />} onClick={onScan} data-testid="scan-button" data-state="none">
+          {t('timeline.scan')}
+        </Button>
+      </Tooltip>
+    );
+  }
+  const dissolves = scan.transitions.filter((x) => x.kind === 'dissolve').length;
+  const details = t('timeline.scanDetails', {
+    cuts: String(scan.cuts.length),
+    dissolves: String(dissolves),
+    fades: String(scan.transitions.length - dissolves),
+    flashes: String(scan.flashes.length),
+    peaks: String(scan.motionPeaks.length),
+  });
+  return (
+    <Tooltip content={`${details} · ${t(shown ? 'timeline.scanHide' : 'timeline.scanShow')}`} relationship="description">
+      <ToggleButton size="small" appearance="subtle" checked={shown} className={styles.scanButton} icon={<FilmstripSplit20Regular />} onClick={onToggle} data-testid="scan-button" data-state="done">
+        {t('timeline.scanShots', { n: String(scan.shots.length) })}
+      </ToggleButton>
+    </Tooltip>
   );
 }

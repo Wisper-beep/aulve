@@ -55,13 +55,19 @@ export async function captureFailure(page: Page, name: string): Promise<void> {
   console.log(`[e2e] failure state for "${name}": ${JSON.stringify(state)} -> ${file}`);
 }
 
-/** Make synthetic clips and a project, start the app on it, wait for the engine and import `clipNames`. */
-export async function startSession(projectName: string, clipNames: string[]): Promise<Session> {
+/**
+ * Make synthetic clips and a project, start the app on it, wait for the engine and import `clipNames`.
+ * Clips of the analysis set (scan-30.webm, ...; `aulve-engine synth --set analysis`) are made only when named.
+ */
+export async function startSession(projectName: string, clipNames: string[], analysisClips: string[] = []): Promise<Session> {
   const log = (msg: string) => console.log(`[e2e] ${msg}`);
   await mkdir(outDir, { recursive: true });
   const root = await mkdtemp(join(tmpdir(), 'aulve e2e 测试 '));
   const clips = join(root, '素材');
   execFileSync(uv!, ['run', '--project', engineDir, 'aulve-engine', 'synth', clips], { stdio: 'pipe' });
+  if (analysisClips.length > 0) {
+    execFileSync(uv!, ['run', '--project', engineDir, 'aulve-engine', 'synth', clips, '--set', 'analysis', '--only', ...analysisClips], { stdio: 'pipe' });
+  }
   const project = await createProject(join(root, projectName));
   log(`clips and project ready in ${root}`);
 

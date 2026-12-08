@@ -34,7 +34,7 @@ import {
   resolveAnnotationAt,
 } from '@aulve/core';
 import type { OpenProject } from '../../shared/api.js';
-import { type TimelineLookup, listAnnotations } from './annotation-store.js';
+import { type MarkerLookup, type TimelineLookup, listAnnotations } from './annotation-store.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
 import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock } from './store-utils.js';
 
@@ -143,14 +143,19 @@ export async function getBrief(project: OpenProject, id: string): Promise<Brief>
 const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
 
 /** Canonical range plus frames and seconds for each source. */
-async function resolveSources(project: OpenProject, sources: Array<{ media: string; range: string }>, timelineOf: TimelineLookup): Promise<Brief['sources']> {
+async function resolveSources(
+  project: OpenProject,
+  sources: Array<{ media: string; range: string }>,
+  timelineOf: TimelineLookup,
+  markersOf?: MarkerLookup,
+): Promise<Brief['sources']> {
   const out: Brief['sources'] = [];
   for (const s of sources) {
     if (!project.manifest.media.some((m) => m.id === s.media)) {
       throw new AulveError('E_UNKNOWN_MEDIA', `Unknown media "${s.media}"`, `Known media: ${project.manifest.media.map((m) => m.id).join(', ') || '(none)'}`);
     }
     const spec = await timelineOf(s.media);
-    const span = resolveAnnotationAt(s.range, s.media, spec);
+    const span = resolveAnnotationAt(s.range, s.media, spec, await markersOf?.(s.media));
     const tl = createTimeline(spec);
     out.push({ media: s.media, range: span.canonical, frames: [span.start, span.end], time: [round6(frameSeconds(tl, span.start)), round6(frameEndSeconds(tl, span.end))] });
   }
@@ -166,6 +171,7 @@ async function checkAnnotationIds(project: OpenProject, ids: readonly string[]):
 
 export interface BriefStoreOptions {
   timeline: TimelineLookup;
+  markers?: MarkerLookup;
   now?: () => string;
 }
 
@@ -177,7 +183,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
     if (!parsed.success) throw invalid('E_BAD_BRIEF', parsed.error);
     const n = parsed.data;
     await checkAnnotationIds(project, [...n.annotations, ...n.keep]);
-    const sources = await resolveSources(project, n.sources, options.timeline);
+    const sources = await resolveSources(project, n.sources, options.timeline, options.markers);
     let highest = 0;
     for (const name of await briefFileNames(project.dir)) highest = Math.max(highest, briefNumber(name.slice(0, -BRIEF_SUFFIX.length)) ?? 0);
     const brief = BriefSchema.parse({
@@ -215,7 +221,7 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
     const next = BriefSchema.safeParse({
       ...current,
       ...rest,
-      ...(sources ? { sources: await resolveSources(project, sources, options.timeline) } : {}),
+      ...(sources ? { sources: await resolveSources(project, sources, options.timeline, options.markers) } : {}),
       ...(rest.status === 'sent' && current.status !== 'sent' ? { sent_at: now } : {}),
       updated_at: now,
     });

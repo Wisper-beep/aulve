@@ -47,7 +47,7 @@ import {
   withElementKinds,
 } from '@aulve/core';
 import type { OpenProject } from '../../shared/api.js';
-import type { TimelineLookup } from './annotation-store.js';
+import type { MarkerLookup, TimelineLookup } from './annotation-store.js';
 import { getBrief, writeBriefStatusLocked } from './brief-store.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
 import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock } from './store-utils.js';
@@ -79,6 +79,7 @@ export function interpretationRelativePath(briefId: string): string {
 
 export interface InterpretationStoreOptions {
   timeline: TimelineLookup;
+  markers?: MarkerLookup;
   now?: () => string;
 }
 
@@ -114,7 +115,13 @@ function parseInterpretation(text: string, file: string, briefId: string): Inter
 }
 
 /** Canonical `at`, media, frames and seconds for each element that has a time. */
-async function resolveElements(project: OpenProject, brief: Brief, elements: InterpElement[], timelineOf: TimelineLookup): Promise<InterpElement[]> {
+async function resolveElements(
+  project: OpenProject,
+  brief: Brief,
+  elements: InterpElement[],
+  timelineOf: TimelineLookup,
+  markersOf?: MarkerLookup,
+): Promise<InterpElement[]> {
   const out: InterpElement[] = [];
   for (const [i, raw] of elements.entries()) {
     const { frames: _f, time: _t, ...el } = raw;
@@ -134,7 +141,7 @@ async function resolveElements(project: OpenProject, brief: Brief, elements: Int
     if (!media) return fail(`"${el.at}" has no media`, 'The brief has no source; give "media" or an address such as m1@01s00f.');
     try {
       const tl = createTimeline(await timelineOf(media));
-      const span = resolveAnnotationAt(el.at, media, tl);
+      const span = resolveAnnotationAt(el.at, media, tl, await markersOf?.(media));
       out.push({ ...el, media, at: span.canonical, frames: [span.start, span.end], time: [round6(frameSeconds(tl, span.start)), round6(frameEndSeconds(tl, span.end))] });
     } catch (e) {
       if (isAulveError(e)) fail(`${e.message}`, e.hint);
@@ -237,7 +244,7 @@ async function syncLocked(project: OpenProject, briefId: string, options: Interp
   try {
     const written = parseInterpretation(text, file, briefId);
     const brief = await getBrief(project, briefId);
-    const content = agentContent({ ...written, elements: await resolveElements(project, brief, written.elements, options.timeline) });
+    const content = agentContent({ ...written, elements: await resolveElements(project, brief, written.elements, options.timeline, options.markers) });
     if (!previous) {
       // No copy (first direct write, a fresh clone, or the cache was cleared). A file Aulve
       // wrote is taken as it is, feedback included; anything else is a first revision.

@@ -29,6 +29,8 @@ import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock
 
 /** Frame timeline of a media, used to check and canonicalize `at`. */
 export type TimelineLookup = (mediaId: string) => Promise<TimelineSpec>;
+/** Marker names of a media for frame addresses (@cut3), from its scan; undefined before one. */
+export type MarkerLookup = (mediaId: string) => Promise<Readonly<Record<string, number>> | undefined>;
 
 export function annotationsPath(projectDir: string, mediaId: string): string {
   return join(projectDir, ANNOTATIONS_DIR, annotationsFileName(mediaId));
@@ -106,6 +108,7 @@ function nowIso(): string {
 
 export interface StoreOptions {
   timeline: TimelineLookup;
+  markers?: MarkerLookup;
   now?: () => string;
 }
 
@@ -115,7 +118,7 @@ export function addAnnotation(project: OpenProject, input: unknown, options: Sto
     if (!parsed.success) throw invalid('E_BAD_ANNOTATION', parsed.error);
     const n = parsed.data;
     requireMedia(project, n.media);
-    const span = resolveAnnotationAt(n.at, n.media, await options.timeline(n.media));
+    const span = resolveAnnotationAt(n.at, n.media, await options.timeline(n.media), await options.markers?.(n.media));
     const file = await readAnnotationsFile(project.dir, n.media);
     const annotation = AnnotationSchema.parse({
       id: formatAnnotationId((await highestAnnotationNumber(project.dir)) + 1),
@@ -143,7 +146,9 @@ export function updateAnnotation(project: OpenProject, id: string, patchInput: u
     const patch = parsed.data;
     const { file, index } = await findAnnotation(project, id);
     const current = file.annotations[index] as Annotation;
-    if (patch.at !== undefined) patch.at = resolveAnnotationAt(patch.at, current.media, await options.timeline(current.media)).canonical;
+    if (patch.at !== undefined) {
+      patch.at = resolveAnnotationAt(patch.at, current.media, await options.timeline(current.media), await options.markers?.(current.media)).canonical;
+    }
     const next = AnnotationSchema.safeParse(applyAnnotationPatch(current, patch, (options.now ?? nowIso)()));
     if (!next.success) throw invalid('E_BAD_ANNOTATION', next.error);
     file.annotations[index] = next.data;

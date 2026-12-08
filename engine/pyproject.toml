@@ -11,8 +11,11 @@ dependencies = [
     "certifi>=2026.11.20",
     "curl-cffi>=0.10,<0.18",
     "numpy>=2",
+    # 4.x: 5.x wheels need macOS 15; 4.14 runs on macOS 13 (Apple silicon) / 14 (Intel).
+    "opencv-python-headless>=4.13,<5",
     "pycryptodomex>=3.24.2",
     "requests>=2.34.2",
+    "scenedetect>=0.7.4,<0.8",
     "urllib3>=2.8.0",
     "websockets>=17.4",
     "yt-dlp>=2026.12.6",
@@ -21,6 +24,11 @@ dependencies = [
 
 [project.scripts]
 aulve-engine = "aulve_engine.cli:main"
+
+[tool.uv]
+# PySceneDetect requires opencv-python (with GUI libraries); opencv-python-headless above provides
+# the same cv2 module without them. A marker that never matches drops the GUI package.
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
 
 [dependency-groups]
 dev = [

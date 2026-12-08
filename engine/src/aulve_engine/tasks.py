@@ -114,6 +114,8 @@ def normalize_params(kind: AnalysisKind, given: Mapping[str, Any] | None) -> dic
                 f"{kind.name}.{key} must be a {type(default).__name__}, got {value!r}",
                 f"The default is {default!r}.",
             )
+        if isinstance(default, float) and isinstance(value, int):
+            params[key] = float(value)  # 15 and 15.0 are the same request (and cache entry)
     if kind.validate:
         kind.validate(params)
     return params

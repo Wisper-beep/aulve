@@ -27,6 +27,7 @@ const backend: McpBackend = {
   agentName: () => undefined,
   tasks: new AnalysisTasks(new FakeTaskEngine()),
   probe: async () => ({}),
+  markers: async () => undefined,
   changed: { annotations: () => undefined, briefs: () => undefined, interpretation: () => undefined, project: () => undefined },
 };
 
@@ -112,7 +113,7 @@ describe('MCP server', () => {
     const { url } = await manager.apply({ enabled: true, port: 47821 });
     const client = new Client({ name: 'claude-code', version: '9.9.9' });
     await client.connect(new StreamableHTTPClientTransport(new URL(url!), { requestInit: { headers: { Authorization: tokenOf(manager) } } }));
-    expect((await client.listTools()).tools.length).toBe(15);
+    expect((await client.listTools()).tools.length).toBe(16);
     const r = (await client.callTool({ name: 'aulve_get_selection', arguments: {} })) as { content: Array<{ text: string }> };
     expect(JSON.parse(r.content[0]!.text)).toMatchObject({ project: null, media: null });
     await client.close();

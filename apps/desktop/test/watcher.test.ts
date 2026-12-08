@@ -19,6 +19,9 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'aulve 监听 '));
   events.length = 0;
   watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b'), interpretations: (id) => events.push(`i:${id}`) }, 150);
+  // macOS (FSEvents) can miss writes made in the first moments after a watch starts; in the app the
+  // watcher runs long before anyone writes, so give it that moment here too.
+  await new Promise((r) => setTimeout(r, 250));
 });
 
 afterEach(async () => {

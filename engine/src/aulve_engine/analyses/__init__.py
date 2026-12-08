@@ -4,5 +4,7 @@ from __future__ import annotations
 
 import os
 
+from . import scan as scan  # noqa: F401 - registers scan
+
 if os.environ.get("AULVE_ENGINE_DEBUG") == "1":
     from . import debug as debug  # noqa: F401 - registers debug.wait for tests

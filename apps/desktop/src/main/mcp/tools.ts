@@ -29,6 +29,7 @@ import {
 } from '@aulve/core';
 import { z } from 'zod';
 import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
+import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
@@ -49,6 +50,8 @@ export interface McpBackend {
   tasks: Pick<AnalysisTasks, 'start' | 'get' | 'list' | 'cancel' | 'wait'>;
   /** Probe facts of one media: summary, streams, analysis files. */
   probe(project: OpenProject, mediaId: string): Promise<unknown>;
+  /** Marker names of a media for frame addresses (@cut3), from its scan; undefined before one. */
+  markers(project: OpenProject, mediaId: string): Promise<MarkerTable | undefined>;
   /** Tell the window that files changed (the file watcher also notices, but later). */
   changed: { annotations(mediaId: string): void; briefs(): void; interpretation(briefId: string): void; project(): void };
 }
@@ -60,6 +63,7 @@ export const SERVER_INSTRUCTIONS = [
   'Annotations listed in a brief\'s "keep" must not change.',
   'Before acting on a brief, write your understanding with aulve_write_interpretation; the person sees it in the app (times on the timeline) and confirms, answers your questions or asks for changes. Read that with aulve_get_interpretation_feedback and act only once they have confirmed.',
   'Long analyses run in the background as tasks that the person also sees in the app: follow one with aulve_task_status (wait_seconds keeps the call open until it finishes). Results are cached, so asking again is cheap.',
+  'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -68,6 +72,7 @@ const FRAME_ADDRESSES = [
   '`8.33s`, `500ms`: the frame nearest to that time (`33s` and `33.0s` can differ by a frame at 29.97 fps).',
   '`A..B`: a range with both ends; `A..<B` leaves B out. `A..B:2f` samples every 2nd frame.',
   '`m1@...`: an address on media m1. Seconds are real time from the first frame, not SMPTE timecode.',
+  '`@cut3`, `@shot2+10f`, `@peak1-0.5s` (on media m2: `m2@@cut3`): markers from aulve_scan (cutN, shotN, dissolveN, fadeN, flashN, peakN, numbered from 1 in time order), with an optional offset.',
 ];
 
 const LAYOUT = {
@@ -132,7 +137,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     }
     return t;
   };
-  const storeOptions = (p: OpenProject) => ({ timeline: (id: string) => b.timeline(p, id) });
+  const storeOptions = (p: OpenProject) => ({ timeline: (id: string) => b.timeline(p, id), markers: (id: string) => b.markers(p, id) });
   /** An annotation with the frames and seconds its `at` covers. */
   const withSpan = async (p: OpenProject, a: Annotation) => {
     try {
@@ -289,7 +294,9 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         const prefix = /^([A-Za-z]\w*)@/.exec(address.trim())?.[1];
         const id = requireMedia(p, prefix ?? media);
         const tl = await timelineOf(p, id);
-        const r = resolveAddress(address, { media: { timeline: tl }, mediaById: { [id]: { timeline: tl } } });
+        const markers = await b.markers(p, id);
+        const ctxOf = (timeline: Timeline) => (markers ? { timeline, markers } : { timeline });
+        const r = resolveAddress(address, { media: ctxOf(tl), mediaById: { [id]: ctxOf(tl) } });
         return {
           canonical: `${id}@${formatResolved({ ...r, mediaId: undefined })}`,
           media: id,
@@ -409,6 +416,50 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         const p = requireProject();
         if (b.tasks.get(task_id).meta.project !== p.dir) throw new AulveError('E_TASK_NOT_FOUND', `Task "${task_id}" belongs to another project`);
         return taskView(await b.tasks.cancel(task_id));
+      }),
+  );
+
+  server.registerTool(
+    'aulve_scan',
+    {
+      title: 'Scan cuts and motion',
+      description: [
+        'Find the shots of one media: hard cuts, dissolves, fades (through black), flashes, and motion energy with its peaks. It runs as a background task the person sees in the app; results are cached by content, so a second call is instant.',
+        'When done: counts, and the marker names with their addresses, usable in any frame address (@cut3, @shot2+10f). result.file has every event (frame, ms, address), each shot\'s motion, and the per-frame motion and cut-score curves.',
+        `wait_seconds (up to ${MAX_WAIT_SECONDS}) waits for it; otherwise follow it with aulve_task_status.`,
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30).describe('Wait this long for the scan to finish'),
+        params: z
+          .record(z.string(), z.union([z.number(), z.boolean()]))
+          .optional()
+          .describe(
+            'Advanced; leave out for the defaults. minScore (15: a cut\'s content score at least), ratio (3: and this many times its neighbours\'), minShotSeconds (0.25), maxFlashSeconds (0.15), maxTransitionSeconds (2), dissolveChange (20), minDissolveSeconds (0.15), blackLevel (12)',
+          ),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ media, wait_seconds, params }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        const id = requireMedia(p, media);
+        const started = await b.tasks.start(p, { media: id, kind: 'scan', ...(params && { params }) }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const view = taskView(t);
+        if (t.state !== 'done') return view;
+        // Marker names are those of the default-parameter scan (what addresses resolve against).
+        const markers = params ? undefined : await b.markers(p, id);
+        if (!markers) return view;
+        const tl = await timelineOf(p, id);
+        const entries = Object.entries(markers).sort((a, c) => a[1] - c[1] || a[0].localeCompare(c[0]));
+        const shown = entries.slice(0, MAX_LISTED_MARKERS);
+        return {
+          ...view,
+          markers: Object.fromEntries(shown.map(([name, frame]) => [`@${name}`, `${id}@${formatFrame(tl, frame)}`])),
+          ...(entries.length > shown.length && { markers_not_listed: entries.length - shown.length }),
+          next: 'Use the marker names in frame addresses (e.g. @cut1..@cut2-1f is the shot that starts at the first cut); result.file has every event and the motion curve.',
+        };
       }),
   );
 
@@ -557,6 +608,8 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
 
 /** Below the 60 s default request timeout of the MCP SDK clients. */
 export const MAX_WAIT_SECONDS = 50;
+/** Markers aulve_scan lists in its answer (the result file has all of them). */
+const MAX_LISTED_MARKERS = 80;
 
 /** A task as the agent sees it, with what to do next. */
 export function taskView(t: AnalysisTask) {

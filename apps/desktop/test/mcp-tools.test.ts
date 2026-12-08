@@ -25,6 +25,8 @@ const timelines: Record<string, TimelineSpec> = {
   m2: { kind: 'cfr', fps: [30000, 1001], frameCount: 1200 },
 };
 const opts = { timeline: async (id: string) => timelines[id] as TimelineSpec };
+/** Scan markers per media, as the scan result would give them. */
+let markers: Record<string, Record<string, number>> = {};
 let engine: FakeTaskEngine;
 let tasks: AnalysisTasks;
 
@@ -45,6 +47,7 @@ function backend(): McpBackend {
     agentName: () => 'test-agent',
     tasks,
     probe: async (p, id) => ({ media: id, path: join(p.dir, 'media', `${id}.webm`), streams: [{ index: 0, type: 'video', codec: 'vp9' }] }),
+    markers: async (_p, id) => markers[id],
     changed: {
       annotations: (id) => changes.push(`annotations:${id}`),
       briefs: () => changes.push('briefs'),
@@ -73,6 +76,7 @@ beforeEach(async () => {
   project = { ...created, manifest };
   ui = { ...EMPTY_UI };
   changes.length = 0;
+  markers = {};
   engine = new FakeTaskEngine();
   tasks = new AnalysisTasks(engine);
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -103,6 +107,7 @@ describe('MCP tools', () => {
       'aulve_probe',
       'aulve_project_info',
       'aulve_resolve_address',
+      'aulve_scan',
       'aulve_task_status',
       'aulve_write_interpretation',
     ]);
@@ -140,6 +145,15 @@ describe('MCP tools', () => {
     expect(await callError('aulve_resolve_address', { address: '10s' })).toMatch(/^E_OUT_OF_RANGE/);
     ui = { ...EMPTY_UI };
     expect(await callError('aulve_resolve_address', { address: '1s' })).toMatch(/^E_NO_MEDIA/);
+  });
+
+  it('resolves scan markers in addresses, tools and stored annotations', async () => {
+    expect(await callError('aulve_resolve_address', { address: 'm1@@cut1' })).toMatch(/^E_UNKNOWN_MARKER/);
+    markers = { m1: { cut1: 30, shot1: 0, shot2: 30, peak1: 45 } };
+    expect(await call('aulve_resolve_address', { address: 'm1@@cut1' })).toMatchObject({ canonical: 'm1@01s00f', frames: [30, 30] });
+    expect(await call('aulve_resolve_address', { address: 'm1@@shot1..@cut1-1f' })).toMatchObject({ frames: [0, 29] });
+    const { annotation } = await call<{ annotation: { at: string; frames: number[] } }>('aulve_add_annotation', { media: 'm1', at: '@peak1+2f', kind: 'comment', text: 'here' });
+    expect(annotation).toMatchObject({ at: '01s17f', frames: [47, 47] });
   });
 
   it('adds annotations as the agent and lists them with their span', async () => {
@@ -285,6 +299,27 @@ describe('MCP tools', () => {
     const other = await tasks.start({ ...project!, dir: join(base, 'other') }, { media: 'm1', kind: 'scan' }, 'app');
     expect(await callError('aulve_task_status', { task_id: other.taskId })).toContain('another project');
     expect(await callError('aulve_cancel_task', { task_id: other.taskId })).toContain('another project');
+  });
+
+  it('scans a media as the agent and lists the markers it found', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    engine.beforeStartAnswer = (task) => {
+      markers = { m1: { shot1: 0, cut1: 30, shot2: 30, peak1: 45 } };
+      setTimeout(() => engine.finish(task.taskId, { shots: 2, cuts: 1 }), 20);
+    };
+    const r = await call<Record<string, unknown>>('aulve_scan', { wait_seconds: 5 });
+    expect(r).toMatchObject({ kind: 'scan', media: 'm1', started_by: 'agent', state: 'done', result: { summary: { shots: 2, cuts: 1 } } });
+    expect(r.markers).toEqual({ '@shot1': 'm1@00s00f', '@cut1': 'm1@01s00f', '@shot2': 'm1@01s00f', '@peak1': 'm1@01s15f' });
+    expect(r.next).toContain('@cut1');
+    expect(engine.calls.find((c) => c.method === 'task.start')?.params).toMatchObject({ kind: 'scan', meta: { media: 'm1', source: 'agent' } });
+
+    // Not finished within wait_seconds: the task, to follow with aulve_task_status.
+    engine.beforeStartAnswer = null;
+    const pending = await call<Record<string, unknown>>('aulve_scan', { media: 'm2', wait_seconds: 0, params: { minScore: 30 } });
+    expect(pending).toMatchObject({ media: 'm2', state: 'queued', params: { minScore: 30 } });
+    expect(pending.markers).toBeUndefined();
+    expect(pending.next).toContain('aulve_task_status');
+    expect(await callError('aulve_scan', { media: 'm9' })).toContain('E_UNKNOWN_MEDIA');
   });
 
   it('says when no project is open', async () => {
