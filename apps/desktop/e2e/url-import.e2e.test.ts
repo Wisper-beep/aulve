@@ -79,9 +79,13 @@ describe.skipIf(!canRunE2e)('download from a link e2e (needs uv and a build)', (
     expect(await downloadsLeft()).toBe(0);
   });
 
-  it('keeps the existing media when the same video is downloaded again', async () => {
+  it('takes the link out of pasted share text, and keeps the existing media for the same video', async () => {
     await openDialog();
-    await download(`${base}/ntsc.webm`);
+    // What an app's share button copies: the link inside other text, CJK punctuation right after it.
+    await page.getByTestId('url-import-input').fill(`8.02 05/14 kQx:/ a@b.cd :1pm 一段视频介绍 # AI  ${base}/ntsc.webm，复制此链接，打开App搜索，直接观看视频！`);
+    await expect(page.getByTestId('url-import-found').textContent()).resolves.toContain(`${base}/ntsc.webm`);
+    await page.screenshot({ path: join(outDir, 'url-import-share-text.png') });
+    await page.getByTestId('url-import-start').click();
     await waitFor('dialog closes', () => page.getByTestId('url-import-dialog').count(), (n) => n === 0, 120_000);
     expect((await manifest()).media).toHaveLength(2);
     expect(await readdir(join(session.projectDir, 'media'))).toEqual(['ntsc.webm']);

@@ -23,14 +23,14 @@ import {
 } from '@fluentui/react-components';
 import { ArrowDownload20Regular, Globe20Regular, Link20Regular } from '@fluentui/react-icons';
 import { useEffect, useRef, useState } from 'react';
-import type { AulveErrorInfo } from '@aulve/core';
+import { type AulveErrorInfo, findShareUrl } from '@aulve/core';
 import type { FetchProgress, FetchReport } from '../../../shared/api';
 import { type MessageKey, useI18n } from '../i18n';
 
 const STORAGE_KEY = 'aulve.fetch.v1';
 const HEIGHTS = ['720', '1080', '0'] as const;
 /** Error codes with their own short title (fetch.error.<code>). */
-const TITLED = ['E_FETCH_NETWORK', 'E_FETCH_UNSUPPORTED', 'E_FETCH_LOGIN', 'E_FETCH_GEO', 'E_FETCH_FORBIDDEN', 'E_FETCH_UNAVAILABLE', 'E_FETCH_DRM', 'E_FETCH_PLAYLIST', 'E_FETCH_LIVE', 'E_FETCH_BAD_PROXY'];
+const TITLED = ['E_FETCH_NETWORK', 'E_FETCH_UNSUPPORTED', 'E_FETCH_LOGIN', 'E_FETCH_BLOCKED', 'E_FETCH_GEO', 'E_FETCH_FORBIDDEN', 'E_FETCH_UNAVAILABLE', 'E_FETCH_DRM', 'E_FETCH_PLAYLIST', 'E_FETCH_LIVE', 'E_FETCH_BAD_PROXY'];
 
 const useStyles = makeStyles({
   content: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM },
@@ -96,12 +96,17 @@ export function UrlImportDialog({ open, engineReady, onClose, onDone }: { open: 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   };
 
+  // Apps' share buttons copy the link inside other text; use the link found in it.
+  const typed = url.trim();
+  const found = findShareUrl(typed);
+
   const start = async () => {
+    if (!found) return;
     setBusy(true);
     setError(null);
     setProgress({ phase: 'resolving' });
     cancelled.current = false;
-    const result = await window.aulve.media.fetchUrl({ url: url.trim(), maxHeight: Number(saved.height) || null, proxy: saved.proxy.trim() });
+    const result = await window.aulve.media.fetchUrl({ url: found, maxHeight: Number(saved.height) || null, proxy: saved.proxy.trim() });
     setBusy(false);
     if (result.ok) {
       setUrl('');
@@ -125,7 +130,8 @@ export function UrlImportDialog({ open, engineReady, onClose, onDone }: { open: 
     onClose();
   };
 
-  const valid = /^https?:\/\/\S+$/i.test(url.trim());
+  const valid = found !== null;
+  const cleaned = found !== null && found !== typed;
   const errorTitle = error && TITLED.includes(error.code) ? t(`fetch.error.${error.code}` as MessageKey) : t('fetch.error.title');
 
   const status = (() => {
@@ -153,13 +159,17 @@ export function UrlImportDialog({ open, engineReady, onClose, onDone }: { open: 
                 {t('fetch.about')}
               </MessageBarBody>
             </MessageBar>
-            <Field label={t('fetch.url')} validationState={url && !valid ? 'error' : 'none'} validationMessage={url && !valid ? t('fetch.urlInvalid') : undefined}>
+            <Field
+              label={t('fetch.url')}
+              validationState={typed && !valid ? 'error' : cleaned ? 'success' : 'none'}
+              validationMessage={typed && !valid ? t('fetch.urlInvalid') : cleaned ? <span data-testid="url-import-found">{t('fetch.found', { url: found })}</span> : undefined}
+            >
               <Input
                 value={url}
                 onChange={(_e, d) => setUrl(d.value)}
                 onKeyDown={(e) => e.key === 'Enter' && valid && engineReady && !busy && void start()}
                 contentBefore={<Link20Regular />}
-                placeholder="https://www.youtube.com/watch?v=…"
+                placeholder={t('fetch.urlPlaceholder')}
                 disabled={busy}
                 autoFocus
                 data-testid="url-import-input"

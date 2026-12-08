@@ -87,6 +87,7 @@ def test_safe_name(title: str, expected: str) -> None:
         ("ERROR: Unsupported URL: https://example.com/", "E_FETCH_UNSUPPORTED"),
         ("ERROR: [youtube] x: Private video. Sign in if you've been granted access", "E_FETCH_UNAVAILABLE"),
         ("ERROR: [vimeo] 1: The web client only works when logged-in. Use --cookies", "E_FETCH_LOGIN"),
+        ("ERROR: [Douyin] 77149: Fresh cookies (not necessarily logged in) are needed", "E_FETCH_BLOCKED"),
         ("ERROR: [BiliBili] 1: This video may be deleted or geo-restricted.", "E_FETCH_GEO"),
         ("ERROR: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>", "E_FETCH_NETWORK"),
         ("ERROR: unable to download video data: HTTP Error 403: Forbidden", "E_FETCH_FORBIDDEN"),

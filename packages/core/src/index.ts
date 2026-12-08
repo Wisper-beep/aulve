@@ -6,3 +6,4 @@ export * from './schemas/annotation.js';
 export * from './annotation-address.js';
 export * from './schemas/brief.js';
 export * from './schemas/interpretation.js';
+export * from './share-url.js';

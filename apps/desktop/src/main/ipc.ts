@@ -1,6 +1,6 @@
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
-import { AulveError, briefGuidance, isAulveError } from '@aulve/core';
+import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
 import { type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import type { EngineManager } from './engine/manager.js';
@@ -113,8 +113,10 @@ async function importAndNotify(ctx: AppContext, paths: string[], mode: ImportMod
 /** Checks what the window sent for a link download. */
 function parseFetchOptions(input: unknown): FetchOptions {
   const o = (input ?? {}) as Record<string, unknown>;
-  const url = typeof o.url === 'string' ? o.url.trim() : '';
-  if (!/^https?:\/\/\S+$/i.test(url)) throw new AulveError('E_FETCH_BAD_URL', `Not a web link: ${url || '(empty)'}`, 'Paste a link that starts with http:// or https://.');
+  // Share text from apps carries the link inside other text; take the link out of it.
+  const text = typeof o.url === 'string' ? o.url.trim() : '';
+  const url = findShareUrl(text);
+  if (!url) throw new AulveError('E_FETCH_BAD_URL', `No web link in: ${text.slice(0, 200) || '(empty)'}`, 'Paste a link that starts with http:// or https://, or share text that contains one.');
   const maxHeight = typeof o.maxHeight === 'number' && Number.isInteger(o.maxHeight) && o.maxHeight > 0 ? Math.min(o.maxHeight, 4320) : null;
   const proxy = typeof o.proxy === 'string' ? o.proxy.trim() : '';
   if (proxy && !/^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(proxy)) throw new AulveError('E_FETCH_BAD_PROXY', `Not a proxy address: ${proxy}`, 'Use a form like http://127.0.0.1:7890 or socks5://127.0.0.1:1080.');
