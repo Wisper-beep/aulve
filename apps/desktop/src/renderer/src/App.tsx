@@ -74,6 +74,7 @@ import type {
   NewFeedback,
   OpenProject,
   Result,
+  AudioResult,
   ScanResult,
   Selection,
   Settings,
@@ -100,6 +101,7 @@ import { I18nContext, type MessageKey, type Translate, phaseKey, translator, use
 import { LocalEdits } from './local-edits';
 import { useShellStyles } from './styles';
 import { darkTheme, lightTheme } from './theme';
+import { useAnalysis } from './useAnalysis';
 
 const api = window.aulve;
 
@@ -215,46 +217,26 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
   const active = media.find((m) => m.ref.id === activeId) ?? null;
 
-  // The active media's scan, reloaded when a scan of it finishes (started here or by the agent).
-  const [scan, setScan] = useState<ScanResult | null>(null);
-  const [scanTask, setScanTask] = useState<AnalysisTask | null>(null);
+  // The active media's scan and audio analysis, reloaded when one of them finishes (started here or by the agent).
+  const fingerprint = active?.ref.fingerprint;
+  const { result: scan, task: scanTask, setTask: setScanTask } = useAnalysis<ScanResult>('scan', project?.dir, activeId, fingerprint);
+  const { result: audio, task: audioTask, setTask: setAudioTask } = useAnalysis<AudioResult>('audio', project?.dir, activeId, fingerprint);
   const [scanShown, setScanShown] = useState(true);
+  const [audioShown, setAudioShown] = useState(true);
   const scanRef = useRef(scan);
   scanRef.current = scan;
-  const fingerprint = active?.ref.fingerprint;
-  useEffect(() => {
-    setScan(null);
-    setScanTask(null);
-    const dir = project?.dir;
-    if (!dir || !activeId) return;
-    let live = true;
-    const load = () =>
-      void api.analysis.result(activeId, 'scan').then((r) => {
-        if (live) setScan(r as ScanResult | null);
-      });
-    const running = (task: AnalysisTask) => task.kind === 'scan' && task.meta.media === activeId && task.meta.project === dir && (task.state === 'queued' || task.state === 'running');
-    load();
-    void api.analysis.list().then((list) => {
-      if (live) setScanTask((current) => current ?? list.filter(running).at(-1) ?? null);
-    });
-    const off = api.analysis.onTask((task) => {
-      if (task.kind !== 'scan' || task.meta.media !== activeId || task.meta.project !== dir) return;
-      if (running(task)) setScanTask(task);
-      else setScanTask((current) => (current?.taskId === task.taskId ? null : current));
-      if (task.state === 'done') load();
-    });
-    return () => {
-      live = false;
-      off();
-    };
-  }, [project?.dir, activeId, fingerprint]);
-  const startScan = useCallback(async () => {
-    if (!activeId) return;
-    const r = await api.analysis.start({ media: activeId, kind: 'scan' });
-    if (!r.ok) return setNotice(errorNotice(t, r.error));
-    setScanShown(true);
-    if (r.value.state === 'queued' || r.value.state === 'running') setScanTask(r.value);
-  }, [activeId, t]);
+  const audioRef = useRef(audio);
+  audioRef.current = audio;
+  const startAnalysis = useCallback(
+    async (kind: 'scan' | 'audio') => {
+      if (!activeId) return;
+      const r = await api.analysis.start({ media: activeId, kind });
+      if (!r.ok) return setNotice(errorNotice(t, r.error));
+      (kind === 'scan' ? setScanShown : setAudioShown)(true);
+      if (r.value.state === 'queued' || r.value.state === 'running') (kind === 'scan' ? setScanTask : setAudioTask)(r.value);
+    },
+    [activeId, t, setScanTask, setAudioTask],
+  );
 
   // Briefs of the project, reloaded whenever a brief file changes.
   const reloadBriefs = useCallback(() => {
@@ -562,7 +544,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const actionsRef = useRef({ addRange, addComment, deleteAnnotation, openComposer });
   actionsRef.current = { addRange, addComment, deleteAnnotation, openComposer };
 
-  // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Up/Down jump between shots (after a scan), Home/End,
+  // Keyboard: Space play/pause, arrows step one frame (Shift: 10), Up/Down jump between shots (after a scan),
+  // [ / ] between beats and Shift+[ / ] between bars (after an audio analysis), Home/End,
   // I/O set the selection's in/out points at the current frame. Annotation
   // tools V/R/P/A/D, M annotates the selection, C adds a note, Del deletes.
   // Esc steps back: drawing tool -> selected annotation -> selection.
@@ -621,6 +604,20 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
         if (uiRef.current.tool !== 'select') setTool('select');
         else if (uiRef.current.selectedAnn) setSelectedAnn(null);
         else setSelection(null);
+        return;
+      }
+      if (['[', ']', '{', '}'].includes(e.key) && audioRef.current && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Previous / next beat ([ ]) or bar (Shift: { }), from the audio analysis.
+        const a = audioRef.current;
+        const bars = e.key === '{' || e.key === '}' || e.shiftKey;
+        const points = [...new Set((bars ? a.bars : a.beats).flatMap((p) => (p.frame === undefined ? [] : [p.frame])))].sort((x, y) => x - y);
+        const f = frameRef.current;
+        const forward = e.key === ']' || e.key === '}';
+        const target = forward ? points.find((p) => p > f) : points.filter((p) => p < f).at(-1);
+        e.preventDefault();
+        if (target === undefined) return;
+        setPlaying(false);
+        setFrame(target);
         return;
       }
       if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && scanRef.current && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -852,8 +849,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     scan={scan}
                     scanTask={scanTask}
                     scanShown={scanShown}
-                    onScan={() => void startScan()}
+                    onScan={() => void startAnalysis('scan')}
                     onToggleScan={() => setScanShown((v) => !v)}
+                    audio={active.summary?.hasAudio ? audio : null}
+                    audioTask={audioTask}
+                    audioShown={audioShown}
+                    onAudio={active.summary?.hasAudio ? () => void startAnalysis('audio') : undefined}
+                    onToggleAudio={() => setAudioShown((v) => !v)}
                   />
                 ) : (
                   <section className={styles.pane}>

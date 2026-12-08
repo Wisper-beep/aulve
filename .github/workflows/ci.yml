@@ -61,6 +61,10 @@ jobs:
       - name: Python tests
         run: uv run --project engine pytest
 
+      - name: Ported audio algorithms against librosa (reference only, not shipped)
+        if: runner.os == 'Linux'
+        run: npm run test:engine:reference
+
       - name: Fetch bundled uv
         run: npm run fetch-uv -w @aulve/desktop
 

@@ -1,7 +1,7 @@
 /**
  * Cached analysis results of a project's media (written by the engine's task runner): the default
- * parameter result of a kind is `analysis/<media>/<fingerprint>/<kind>.json`. The scan result also
- * names the media's markers (@cut3, @shot2, @peak1...) for frame addresses.
+ * parameter result of a kind is `analysis/<media>/<fingerprint>/<kind>.json`. The scan and audio
+ * results also name the media's markers (@cut3, @shot2, @beat8, @bar2...) for frame addresses.
  */
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,14 +43,23 @@ export async function loadAnalysisResult(project: OpenProject, mediaId: string, 
   return data as Record<string, unknown>;
 }
 
-/** Marker names for frame addresses, from the media's scan; undefined before a scan. */
+/** Kinds whose results name markers, and the names each may use (they never overlap). */
+const MARKER_KINDS: ReadonlyArray<[kind: string, names: RegExp]> = [
+  ['scan', /^(cut|shot|dissolve|fade|flash|peak)\d+$/],
+  ['audio', /^(beat|bar|onset)\d+$/],
+];
+
+/** Marker names for frame addresses, from the media's scan (@cut3, @shot2...) and audio analysis
+ * (@beat8, @bar2, @onset5); undefined before either has run. */
 export async function loadMarkers(project: OpenProject, mediaId: string): Promise<MarkerTable | undefined> {
-  const scan = await loadAnalysisResult(project, mediaId, 'scan');
-  const markers = scan?.markers;
-  if (!markers || typeof markers !== 'object') return undefined;
-  const out: Record<string, number> = {};
-  for (const [name, frame] of Object.entries(markers as Record<string, unknown>)) {
-    if (typeof frame === 'number' && Number.isInteger(frame) && frame >= 0 && /^[A-Za-z_]\w*$/.test(name)) out[name] = frame;
+  let out: Record<string, number> | undefined;
+  for (const [kind, names] of MARKER_KINDS) {
+    const markers = (await loadAnalysisResult(project, mediaId, kind))?.markers;
+    if (!markers || typeof markers !== 'object') continue;
+    out ??= {};
+    for (const [name, frame] of Object.entries(markers as Record<string, unknown>)) {
+      if (typeof frame === 'number' && Number.isInteger(frame) && frame >= 0 && names.test(name)) out[name] = frame;
+    }
   }
   return out;
 }

@@ -212,6 +212,38 @@ export interface ScanResult {
   motion: { values: number[]; p95: number; max: number };
 }
 
+/** A point of the audio result on the media clock; `frame`/`at` are the frame on screen then (absent without video). */
+export interface AudioPoint {
+  ms: number;
+  frame?: number;
+  at?: string;
+}
+
+/** The engine's `audio` result (schema aulve.audio/1). Unknown tempo or bars are null, never guessed. */
+export interface AudioResult {
+  durationMs: number;
+  audioStartMs: number;
+  tempo: {
+    bpm: number | null;
+    coarseBpm: number | null;
+    confidence: number;
+    clarity: number;
+    support: number;
+    candidates: Array<{ bpm: number; strength: number }>;
+    reason?: string;
+  };
+  beats: Array<AudioPoint & { index: number; strength: number; snapped: boolean }>;
+  downbeats: { beatsPerBar: number | null; confidence: number; firstDownbeat?: number | null; reason?: string };
+  bars: Array<AudioPoint & { index: number; beat: number }>;
+  onsets: Array<AudioPoint & { strength: number }>;
+  loudness:
+    | { integrated: number | null; range: number | null; truePeakDb: number | null; stepMs: number; startMs: number; momentary: number[]; shortTerm: number[] }
+    | { error: string };
+  onsetEnvelope: { stepMs: number; startMs: number; values: number[] };
+  markers: Record<string, number>;
+  summary: { bpm: number | null; beats: number; bars: number; beatsPerBar: number | null; onsets: number; loudness: number | null; truePeakDb: number | null };
+}
+
 export interface AnalysisRequest {
   media: string;
   kind: string;

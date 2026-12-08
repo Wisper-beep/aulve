@@ -2,7 +2,9 @@
  * Timeline: ruler labelled with canonical frame addresses, an annotation lane,
  * a lane for the agent's interpretation (when a brief with one is open), a lane
  * with the scan (shots, cuts, transitions, flashes, motion and its peaks), audio
- * waveform, playhead and a frame-snapped range selection.
+ * waveform with the audio analysis over it (beats, bars, onsets), playhead and a
+ * frame-snapped range selection that also snaps to cuts, bars, beats and onsets
+ * (hold Alt not to).
  *
  * The horizontal axis is real time; every frame sits at its own timestamp, so
  * variable frame rate media are drawn correctly. Drawn on a canvas rather than
@@ -10,10 +12,10 @@
  * frame-based, while wavesurfer's model is time-based.
  */
 import { Button, Caption1, Spinner, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
+import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, MusicNote220Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AnalysisTask, MediaPeaks, MediaTimeline, ScanResult, Selection } from '../../../shared/api';
+import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
@@ -29,6 +31,9 @@ const INTERP_LANE = 14;
 const SCAN_LANE = 18;
 const MIN_LABEL_GAP = 96;
 const SCAN_COLORS = { dissolve: '#3fb6a8', fade: '#101010', flash: '#ffffff', peak: '#e8b931' };
+const AUDIO_COLORS = { beat: '#ffffff', bar: '#ffffff', onset: '#3fb6a8' };
+/** Clicks and selection ends within this many pixels of a cut, bar, beat or onset land on it. */
+const SNAP_PX = 6;
 
 const useStyles = makeStyles({
   body: { position: 'relative', flexGrow: 1, minHeight: 0, cursor: 'text', touchAction: 'none' },
@@ -63,6 +68,13 @@ export interface TimelineProps {
   scanShown?: boolean;
   onScan?: () => void;
   onToggleScan?: () => void;
+  /** The media's audio analysis (default parameters), once there is one. */
+  audio?: AudioResult | null;
+  audioTask?: AnalysisTask | null;
+  audioShown?: boolean;
+  /** Absent for media without audio. */
+  onAudio?: () => void;
+  onToggleAudio?: () => void;
 }
 
 /** A clickable event of the scan lane, named as in frame addresses (@cut2). */
@@ -86,6 +98,32 @@ export function scanEvents(scan: ScanResult): ScanEvent[] {
   scan.motionPeaks.forEach((p, i) => out.push({ name: `peak${i + 1}`, kind: 'peak', start: p.frame, end: p.frame }));
   scan.cuts.forEach((c, i) => out.push({ name: `cut${i + 1}`, kind: 'cut', start: c.frame, end: c.frame }));
   return out;
+}
+
+/** A beat, bar or onset of the audio analysis, named as in frame addresses (@bar3). */
+export interface AudioEvent {
+  name: string;
+  kind: 'bar' | 'beat' | 'onset';
+  /** On the media clock. */
+  seconds: number;
+  frame: number;
+}
+
+/** The analysis' events that fall on a frame, in drawing order (onsets, then beats, then bars on top). */
+export function audioEvents(audio: AudioResult): AudioEvent[] {
+  const out: AudioEvent[] = [];
+  audio.onsets.forEach((o, i) => o.frame !== undefined && out.push({ name: `onset${i + 1}`, kind: 'onset', seconds: o.ms / 1000, frame: o.frame }));
+  const barBeats = new Set(audio.bars.map((b) => b.beat));
+  for (const b of audio.beats) if (b.frame !== undefined && !barBeats.has(b.index)) out.push({ name: `beat${b.index}`, kind: 'beat', seconds: b.ms / 1000, frame: b.frame });
+  for (const b of audio.bars) if (b.frame !== undefined) out.push({ name: `bar${b.index}`, kind: 'bar', seconds: b.ms / 1000, frame: b.frame });
+  return out;
+}
+
+/** A point clicks and selection ends snap to. Lower rank wins a tie. */
+interface SnapTarget {
+  name: string;
+  frame: number;
+  rank: number;
 }
 
 export interface InterpMark {
@@ -136,6 +174,11 @@ export function TimelineView({
   scanShown = true,
   onScan,
   onToggleScan,
+  audio = null,
+  audioTask = null,
+  audioShown = true,
+  onAudio,
+  onToggleAudio,
 }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -150,12 +193,23 @@ export function TimelineView({
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [view, setView] = useState<View>({ scale: 100, scroll: 0 });
-  const drag = useRef<{ anchor: number; x: number; moved: boolean; shift: boolean } | null>(null);
+  const drag = useRef<{ anchor: number; anchorSnapped: boolean; x: number; moved: boolean; shift: boolean } | null>(null);
   const showScan = scan !== null && scanShown;
   const events = useMemo(() => (scan ? scanEvents(scan) : []), [scan]);
   const [hover, setHover] = useState<{ event: ScanEvent; x: number } | null>(null);
+  const showAudio = audio !== null && audioShown;
+  const sounds = useMemo(() => (audio ? audioEvents(audio) : []), [audio]);
+  const [audioHover, setAudioHover] = useState<{ event: AudioEvent; x: number } | null>(null);
+  const [snap, setSnap] = useState<SnapTarget | null>(null);
   const interpTop = RULER + LANE;
   const scanTop = interpTop + (interpretation.length > 0 ? INTERP_LANE : 0);
+  const waveTop = scanTop + (showScan ? SCAN_LANE : 0) + 4;
+  const snapTargets = useMemo(() => {
+    const out: SnapTarget[] = [];
+    if (scan && showScan) scan.cuts.forEach((c, i) => out.push({ name: `cut${i + 1}`, frame: c.frame, rank: 0 }));
+    if (showAudio) for (const ev of sounds) out.push({ name: ev.name, frame: ev.frame, rank: ev.kind === 'bar' ? 1 : ev.kind === 'beat' ? 2 : 3 });
+    return out;
+  }, [scan, showScan, showAudio, sounds]);
 
   const minScale = width > 0 ? width / duration : 1;
   const maxScale = Math.max(minScale, 160 / avgFrame); // 160 px per frame at most
@@ -409,7 +463,6 @@ export function TimelineView({
     }
 
     // Waveform.
-    const waveTop = scanTop + (showScan ? SCAN_LANE : 0) + 4;
     const waveH = height - waveTop - 4;
     const mid = waveTop + waveH / 2;
     ctx.fillStyle = colors.stroke;
@@ -439,6 +492,53 @@ export function TimelineView({
         const yBot = mid - (lo / 127) * (waveH / 2);
         ctx.fillRect(px, yTop, 1, Math.max(1, yBot - yTop));
       }
+    }
+
+    // Audio analysis over the waveform: onsets as ticks along the bottom, beats as faint lines, bars
+    // as stronger ones numbered at the top. Beats or bars closer than 4 px are left out.
+    if (showAudio && audio) {
+      const visible = (s: number) => {
+        const ex = x(s);
+        return ex >= -2 && ex <= width + 2;
+      };
+      const spacing = (n: number) => (n > 1 ? ((audio.durationMs / 1000) * view.scale) / n : Infinity);
+      const beatGap = spacing(audio.beats.length);
+      const barGap = spacing(audio.bars.length);
+      for (const ev of sounds) {
+        if (!visible(ev.seconds)) continue;
+        const ex = Math.round(x(ev.seconds));
+        const hovered = audioHover?.event.name === ev.name || snap?.name === ev.name;
+        if (ev.kind === 'onset') {
+          ctx.fillStyle = AUDIO_COLORS.onset;
+          ctx.globalAlpha = hovered ? 1 : 0.85;
+          ctx.fillRect(ex - (hovered ? 1 : 0), waveTop + waveH - (hovered ? 8 : 5), hovered ? 3 : 1, hovered ? 8 : 5);
+        } else if (ev.kind === 'beat') {
+          if (beatGap < 4 && !hovered) continue;
+          ctx.fillStyle = AUDIO_COLORS.beat;
+          ctx.globalAlpha = hovered ? 0.9 : 0.22;
+          ctx.fillRect(ex, waveTop, hovered ? 2 : 1, waveH);
+        } else {
+          if (barGap < 4 && !hovered) continue;
+          ctx.fillStyle = AUDIO_COLORS.bar;
+          ctx.globalAlpha = hovered ? 1 : 0.5;
+          ctx.fillRect(ex, waveTop, hovered ? 2 : 1, waveH);
+          if (barGap >= 18) {
+            ctx.globalAlpha = 0.85;
+            ctx.font = `10px ${colors.font}`;
+            ctx.textBaseline = 'top';
+            ctx.fillText(ev.name.slice(3), ex + 3, waveTop + 1);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Snap target while dragging: a line in the playhead colour.
+    if (snap) {
+      ctx.fillStyle = colors.head;
+      ctx.globalAlpha = 0.8;
+      ctx.fillRect(Math.round(x(frameSeconds(tl, snap.frame))), RULER, 1, height - RULER);
+      ctx.globalAlpha = 1;
     }
 
     // Ruler: frame ticks when zoomed in, then labels at a readable spacing.
@@ -500,6 +600,27 @@ export function TimelineView({
     ctx.closePath();
     ctx.fill();
 
+    // The beat, bar or onset under the pointer (or the snap target): its marker name and address.
+    const soundLabel = snap ? { name: snap.name, frame: snap.frame, x: x(frameSeconds(tl, snap.frame)) } : audioHover && showAudio ? { name: audioHover.event.name, frame: audioHover.event.frame, x: audioHover.x } : null;
+    if (soundLabel) {
+      ctx.font = `11px ${colors.font}`;
+      ctx.textBaseline = 'middle';
+      const text = `@${soundLabel.name} · ${formatFrame(tl, soundLabel.frame)}`;
+      const tw = ctx.measureText(text).width + 10;
+      // Beside the line, not over it: to its right, or to its left near the right edge.
+      const lx = soundLabel.x + 6 + tw <= width - 2 ? soundLabel.x + 6 : Math.max(2, soundLabel.x - 6 - tw);
+      const ly = Math.min(waveTop + 14, height - 20);
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.92;
+      ctx.fillRect(lx, ly, tw, 17);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 16);
+      ctx.fillStyle = colors.text;
+      ctx.fillText(text, lx + 5, ly + 9);
+    }
+
     // The scan event under the pointer: its marker name and address, under the lane.
     if (hover && showScan) {
       const ev = hover.event;
@@ -517,7 +638,7 @@ export function TimelineView({
       ctx.fillStyle = colors.text;
       ctx.fillText(text, lx + 5, ly + 9);
     }
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop]);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap]);
 
   /** Scan event under a point of its lane: the nearest within a few pixels, the shortest on a tie. */
   const scanAt = (px: number): ScanEvent | null => {
@@ -538,6 +659,50 @@ export function TimelineView({
     return best;
   };
   const inScanLane = (py: number) => showScan && py >= scanTop && py < scanTop + SCAN_LANE;
+  const inWave = (py: number) => py >= waveTop;
+
+  /** Beat, bar or onset under a point of the waveform: the nearest within a few pixels, bars first on a tie. */
+  const audioAt = (px: number): AudioEvent | null => {
+    if (!showAudio) return null;
+    let best: AudioEvent | null = null;
+    let bestKey = Number.POSITIVE_INFINITY;
+    for (const ev of sounds) {
+      const d = Math.abs((ev.seconds - view.scroll) * view.scale - px);
+      if (d > SNAP_PX) continue;
+      const key = d * 10 + (ev.kind === 'bar' ? 0 : ev.kind === 'beat' ? 1 : 2);
+      if (key < bestKey) {
+        best = ev;
+        bestKey = key;
+      }
+    }
+    return best;
+  };
+
+  /** The cut, bar, beat or onset whose frame starts within SNAP_PX of a point; none with Alt held. */
+  const snapAt = (px: number, off: boolean): SnapTarget | null => {
+    if (off) return null;
+    let best: SnapTarget | null = null;
+    let bestKey = Number.POSITIVE_INFINITY;
+    for (const target of snapTargets) {
+      const d = Math.abs((frameSeconds(tl, target.frame) - view.scroll) * view.scale - px);
+      if (d > SNAP_PX) continue;
+      const key = d * 10 + target.rank;
+      if (key < bestKey) {
+        best = target;
+        bestKey = key;
+      }
+    }
+    return best;
+  };
+  /** A frame under the pointer, snapped. */
+  const pick = (px: number, off: boolean) => {
+    const target = snapAt(px, off);
+    return { frame: target ? target.frame : frameAtX(px), target };
+  };
+  /** The selection from an anchor to a pointer frame. A snapped end is a boundary: the selection stops
+   * on the frame before it (a cut, bar or beat starts the next part), a snapped start begins on it. */
+  const rangeOf = (a: number, aSnapped: boolean, f: number, fSnapped: boolean) =>
+    f >= a ? { start: a, end: fSnapped && f > a ? f - 1 : f } : { start: f, end: aSnapped ? a - 1 : a };
 
   /** Interpretation element under a point of its lane: the shortest one that covers it. */
   const interpAt = (px: number): InterpMark | null => {
@@ -601,29 +766,36 @@ export function TimelineView({
       }
     }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { anchor: frameAtX(px), x: px, moved: false, shift: e.shiftKey };
+    const at = pick(px, e.altKey);
+    drag.current = { anchor: at.frame, anchorSnapped: at.target !== null, x: px, moved: false, shift: e.shiftKey };
+    setSnap(at.target);
   };
   const onPointerMove = (e: ReactPointerEvent) => {
     const d = drag.current;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const px = e.clientX - rect.left;
     if (!d) {
-      const hit = inScanLane(e.clientY - rect.top) ? scanAt(px) : null;
+      const py = e.clientY - rect.top;
+      const hit = inScanLane(py) ? scanAt(px) : null;
       if (hit?.name !== hover?.event.name || (hit && Math.abs(px - (hover?.x ?? px)) > 40)) setHover(hit ? { event: hit, x: px } : null);
-      (e.currentTarget as HTMLElement).style.cursor = hit ? 'pointer' : '';
+      const sound = !hit && inWave(py) ? audioAt(px) : null;
+      if (sound?.name !== audioHover?.event.name) setAudioHover(sound ? { event: sound, x: px } : null);
+      (e.currentTarget as HTMLElement).style.cursor = hit || sound ? 'pointer' : '';
       return;
     }
     if (!d.moved && Math.abs(px - d.x) < 4) return;
     d.moved = true;
-    const f = frameAtX(px);
-    onSelection({ mediaId, start: Math.min(d.anchor, f), end: Math.max(d.anchor, f) });
+    const at = pick(px, e.altKey);
+    setSnap(at.target);
+    onSelection({ mediaId, ...rangeOf(d.anchor, d.anchorSnapped, at.frame, at.target !== null) });
   };
   const onPointerUp = (e: ReactPointerEvent) => {
     const d = drag.current;
     drag.current = null;
+    setSnap(null);
     if (!d || d.moved) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const f = frameAtX(e.clientX - rect.left);
+    const f = pick(e.clientX - rect.left, e.altKey).frame;
     if (d.shift && selection && selection.mediaId === mediaId) {
       onSelection({ mediaId, start: Math.min(selection.start, f), end: Math.max(selection.end, f) });
     } else {
@@ -678,6 +850,7 @@ export function TimelineView({
           <Button size="small" appearance="subtle" icon={<ZoomIn20Regular />} onClick={() => zoom(2)} />
         </Tooltip>
         {onScan && <ScanControl scan={scan} task={scanTask} shown={scanShown} onScan={onScan} onToggle={onToggleScan} />}
+        {onAudio && <AudioControl audio={audio} task={audioTask} shown={audioShown} onAudio={onAudio} onToggle={onToggleAudio} />}
         <span className={styles.spacer} />
         {sel ? (
           <>
@@ -701,7 +874,10 @@ export function TimelineView({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={() => {
+          setHover(null);
+          setAudioHover(null);
+        }}
         data-testid="timeline"
         data-scale={view.scale}
         data-scroll={view.scroll}
@@ -712,6 +888,12 @@ export function TimelineView({
         data-scan-top={showScan ? scanTop : ''}
         data-scan-cuts={scan ? scan.cuts.map((c) => c.frame).join(',') : ''}
         data-scan-hover={hover && showScan ? hover.event.name : ''}
+        data-audio-shown={showAudio ? 'true' : 'false'}
+        data-wave-top={waveTop}
+        data-audio-beats={audio ? audio.beats.flatMap((b) => (b.frame === undefined ? [] : [b.frame])).join(',') : ''}
+        data-audio-bars={audio ? audio.bars.flatMap((b) => (b.frame === undefined ? [] : [b.frame])).join(',') : ''}
+        data-audio-hover={audioHover && showAudio ? audioHover.event.name : ''}
+        data-snap={snap ? snap.name : ''}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>
@@ -752,6 +934,46 @@ function ScanControl({ scan, task, shown, onScan, onToggle }: { scan: ScanResult
     <Tooltip content={`${details} · ${t(shown ? 'timeline.scanHide' : 'timeline.scanShow')}`} relationship="description">
       <ToggleButton size="small" appearance="subtle" checked={shown} className={styles.scanButton} icon={<FilmstripSplit20Regular />} onClick={onToggle} data-testid="scan-button" data-state="done">
         {t('timeline.scanShots', { n: String(scan.shots.length) })}
+      </ToggleButton>
+    </Tooltip>
+  );
+}
+
+/** Start the audio analysis, follow it, then show or hide its beats and onsets. */
+function AudioControl({ audio, task, shown, onAudio, onToggle }: { audio: AudioResult | null; task: AnalysisTask | null; shown: boolean; onAudio: () => void; onToggle?: () => void }) {
+  const styles = useStyles();
+  const { t } = useI18n();
+  if (task) {
+    const pct = task.state === 'running' && task.progress.fraction !== null ? Math.round(task.progress.fraction * 100) : null;
+    return (
+      <Button size="small" appearance="subtle" disabled className={styles.scanButton} icon={<Spinner size="extra-tiny" />} data-testid="audio-button" data-state="running">
+        {pct === null ? t('timeline.audioWaiting') : t('timeline.audioRunning', { pct: String(pct) })}
+      </Button>
+    );
+  }
+  if (!audio) {
+    return (
+      <Tooltip content={t('timeline.audioHint')} relationship="description">
+        <Button size="small" appearance="subtle" className={styles.scanButton} icon={<MusicNote220Regular />} onClick={onAudio} data-testid="audio-button" data-state="none">
+          {t('timeline.audio')}
+        </Button>
+      </Tooltip>
+    );
+  }
+  const loud = 'integrated' in audio.loudness && audio.loudness.integrated !== null ? audio.loudness : null;
+  const details = t('timeline.audioDetails', {
+    beats: String(audio.beats.length),
+    bars: String(audio.bars.length),
+    meter: audio.downbeats.beatsPerBar ? t('timeline.audioMeter', { n: String(audio.downbeats.beatsPerBar) }) : '',
+    onsets: String(audio.onsets.length),
+    loudness: loud ? t('timeline.audioLoudness', { lufs: String(loud.integrated), peak: String(loud.truePeakDb ?? '–') }) : t('timeline.audioNoLoudness'),
+  });
+  const reason = audio.tempo.bpm === null && audio.tempo.reason ? ` · ${t('timeline.audioReasonBeat', { reason: audio.tempo.reason })}` : '';
+  const bpm = audio.tempo.bpm;
+  return (
+    <Tooltip content={`${details}${reason} · ${t(shown ? 'timeline.audioHide' : 'timeline.audioShow')}`} relationship="description">
+      <ToggleButton size="small" appearance="subtle" checked={shown} className={styles.scanButton} icon={<MusicNote220Regular />} onClick={onToggle} data-testid="audio-button" data-state="done" data-bpm={bpm ?? ''}>
+        {bpm === null ? t('timeline.audioNoBeat') : t('timeline.audioBpm', { bpm: String(Math.round(bpm * 10) / 10) })}
       </ToggleButton>
     </Tooltip>
   );

@@ -95,6 +95,7 @@ describe('MCP tools', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'aulve_add_annotation',
+      'aulve_audio',
       'aulve_cancel_task',
       'aulve_get_active_brief',
       'aulve_get_brief',
@@ -320,6 +321,40 @@ describe('MCP tools', () => {
     expect(pending.markers).toBeUndefined();
     expect(pending.next).toContain('aulve_task_status');
     expect(await callError('aulve_scan', { media: 'm9' })).toContain('E_UNKNOWN_MEDIA');
+  });
+
+  it('analyzes audio as the agent and lists bars, beats and onsets, apart from the scan markers', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    engine.beforeStartAnswer = (task) => {
+      markers = { m1: { shot1: 0, cut1: 30, beat1: 0, beat2: 15, beat10: 15, bar1: 0, onset1: 2, onset2: 16 } };
+      setTimeout(() => engine.finish(task.taskId, { bpm: 120, beats: 2, bars: 1, onsets: 2 }), 20);
+    };
+    const r = await call<Record<string, unknown>>('aulve_audio', { wait_seconds: 5 });
+    expect(r).toMatchObject({ kind: 'audio', media: 'm1', started_by: 'agent', state: 'done', result: { summary: { bpm: 120 } } });
+    expect(Object.entries(r.markers as Record<string, string>)).toEqual([
+      ['@bar1', 'm1@00s00f'],
+      ['@beat1', 'm1@00s00f'],
+      ['@beat2', 'm1@00s15f'],
+      ['@beat10', 'm1@00s15f'],
+      ['@onset1', 'm1@00s02f'],
+      ['@onset2', 'm1@00s16f'],
+    ]);
+    expect(r.next).toContain('@bar2..@bar3-1f');
+    expect(engine.calls.find((c) => c.method === 'task.start' && (c.params as { kind: string }).kind === 'audio')).toBeDefined();
+
+    // The scan lists only its own markers.
+    engine.beforeStartAnswer = (task) => setTimeout(() => engine.finish(task.taskId, { shots: 2 }), 20);
+    const scanned = await call<{ markers: Record<string, string> }>('aulve_scan', { wait_seconds: 5 });
+    expect(Object.keys(scanned.markers)).toEqual(['@shot1', '@cut1']);
+
+    // No steady beat: said so, onsets still listed.
+    engine.beforeStartAnswer = (task) => {
+      markers = { m2: { onset1: 4 } };
+      setTimeout(() => engine.finish(task.taskId, { bpm: null, beats: 0, bars: 0, onsets: 1 }), 20);
+    };
+    const free = await call<Record<string, unknown>>('aulve_audio', { media: 'm2', wait_seconds: 5 });
+    expect(free.markers).toEqual({ '@onset1': 'm2@00s04f' });
+    expect(free.next).toContain('No steady beat');
   });
 
   it('says when no project is open', async () => {

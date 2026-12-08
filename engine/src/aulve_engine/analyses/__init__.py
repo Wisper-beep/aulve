@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from . import audio as audio  # noqa: F401 - registers audio
 from . import scan as scan  # noqa: F401 - registers scan
 
 if os.environ.get("AULVE_ENGINE_DEBUG") == "1":

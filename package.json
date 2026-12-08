@@ -21,6 +21,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:engine": "uv run --project engine pytest",
+    "test:engine:reference": "uv run --project engine --with librosa==1.0.1 pytest engine/tests/test_audio_reference.py",
     "lint:engine": "uv run --project engine ruff check engine assets && uv run --project engine ruff format --check engine assets"
   },
   "devDependencies": {

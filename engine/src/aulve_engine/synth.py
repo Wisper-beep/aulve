@@ -381,6 +381,9 @@ def _kick(level: float) -> np.ndarray:
     body = np.sin(2 * np.pi * np.cumsum(freq) / AUDIO_RATE) * np.exp(-t / 0.06)
     attack = np.zeros(n)
     attack[: AUDIO_RATE // 500] = np.linspace(1, 0, AUDIO_RATE // 500)
+    # Fade the last 20 ms out: cutting the decay off abruptly is a click, an onset of its own.
+    fade = AUDIO_RATE // 50
+    body[-fade:] *= 0.5 + 0.5 * np.cos(np.linspace(0, np.pi, fade))
     return (level * (0.85 * body + 0.4 * attack)).astype(np.float32)
 
 

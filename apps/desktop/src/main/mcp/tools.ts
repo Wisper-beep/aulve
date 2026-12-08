@@ -64,6 +64,7 @@ export const SERVER_INSTRUCTIONS = [
   'Before acting on a brief, write your understanding with aulve_write_interpretation; the person sees it in the app (times on the timeline) and confirms, answers your questions or asks for changes. Read that with aulve_get_interpretation_feedback and act only once they have confirmed.',
   'Long analyses run in the background as tasks that the person also sees in the app: follow one with aulve_task_status (wait_seconds keeps the call open until it finishes). Results are cached, so asking again is cheap.',
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
+  'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -73,6 +74,7 @@ const FRAME_ADDRESSES = [
   '`A..B`: a range with both ends; `A..<B` leaves B out. `A..B:2f` samples every 2nd frame.',
   '`m1@...`: an address on media m1. Seconds are real time from the first frame, not SMPTE timecode.',
   '`@cut3`, `@shot2+10f`, `@peak1-0.5s` (on media m2: `m2@@cut3`): markers from aulve_scan (cutN, shotN, dissolveN, fadeN, flashN, peakN, numbered from 1 in time order), with an optional offset.',
+  '`@beat8`, `@bar3`, `@onset12`: markers from aulve_audio (the frame on screen when the beat, bar or onset sounds).',
 ];
 
 const LAYOUT = {
@@ -138,6 +140,20 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     return t;
   };
   const storeOptions = (p: OpenProject) => ({ timeline: (id: string) => b.timeline(p, id), markers: (id: string) => b.markers(p, id) });
+  /** The media's markers whose names match one of `groups` (listed group by group, each in time
+   * order) with their addresses, at most MAX_LISTED_MARKERS; undefined before any analysis named some. */
+  const listMarkers = async (p: OpenProject, id: string, groups: RegExp[]) => {
+    const markers = await b.markers(p, id);
+    if (!markers) return undefined;
+    const tl = await timelineOf(p, id);
+    const byTime = (a: [string, number], c: [string, number]) => a[1] - c[1] || a[0].localeCompare(c[0], 'en', { numeric: true });
+    const entries = groups.flatMap((g) => Object.entries(markers).filter(([name]) => g.test(name)).sort(byTime));
+    const shown = entries.slice(0, MAX_LISTED_MARKERS);
+    return {
+      markers: Object.fromEntries(shown.map(([name, frame]) => [`@${name}`, `${id}@${formatFrame(tl, frame)}`])),
+      ...(entries.length > shown.length && { markers_not_listed: entries.length - shown.length }),
+    };
+  };
   /** An annotation with the frames and seconds its `at` covers. */
   const withSpan = async (p: OpenProject, a: Annotation) => {
     try {
@@ -449,16 +465,53 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         const view = taskView(t);
         if (t.state !== 'done') return view;
         // Marker names are those of the default-parameter scan (what addresses resolve against).
-        const markers = params ? undefined : await b.markers(p, id);
-        if (!markers) return view;
-        const tl = await timelineOf(p, id);
-        const entries = Object.entries(markers).sort((a, c) => a[1] - c[1] || a[0].localeCompare(c[0]));
-        const shown = entries.slice(0, MAX_LISTED_MARKERS);
+        const listed = params ? undefined : await listMarkers(p, id, [/^(cut|shot|dissolve|fade|flash|peak)\d+$/]);
+        if (!listed) return view;
         return {
           ...view,
-          markers: Object.fromEntries(shown.map(([name, frame]) => [`@${name}`, `${id}@${formatFrame(tl, frame)}`])),
-          ...(entries.length > shown.length && { markers_not_listed: entries.length - shown.length }),
+          ...listed,
           next: 'Use the marker names in frame addresses (e.g. @cut1..@cut2-1f is the shot that starts at the first cut); result.file has every event and the motion curve.',
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_audio',
+    {
+      title: 'Analyze audio',
+      description: [
+        'Find the onsets (attacks, to the millisecond), tempo, beats, bars (downbeats) and EBU R128 loudness of the audio of one media, and draw a spectrogram. It runs as a background task the person sees in the app; results are cached by content.',
+        'A tempo without a steady beat, or bars without a clear accent pattern, are reported as null with a reason, never guessed; check tempo.confidence and downbeats.confidence.',
+        'When done: the summary and marker names with their addresses (@bar3, @beat8, @onset12). result.file has every onset, beat and bar (ms on the media clock, frame, address), the loudness curves and the onset envelope; result.files.spectrogram is a PNG.',
+        `wait_seconds (up to ${MAX_WAIT_SECONDS}) waits for it; otherwise follow it with aulve_task_status.`,
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30).describe('Wait this long for the analysis to finish'),
+        params: z
+          .record(z.string(), z.number())
+          .optional()
+          .describe('Advanced; leave out for the defaults. beatsPerBar (0: find 3 or 4; 2-12: assume), startBpm (120: centre of the tempo prior), tightness (100: how strictly beats keep the tempo), onsetDelta (0.07: onset threshold, envelope scaled to 0-1)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ media, wait_seconds, params }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        const id = requireMedia(p, media);
+        const started = await b.tasks.start(p, { media: id, kind: 'audio', ...(params && { params }) }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const view = taskView(t);
+        if (t.state !== 'done') return view;
+        const listed = params ? undefined : await listMarkers(p, id, [/^bar\d+$/, /^beat\d+$/, /^onset\d+$/]);
+        const s = t.result?.summary ?? {};
+        const steady = typeof s.bpm === 'number';
+        return {
+          ...view,
+          ...listed,
+          next: steady
+            ? 'Use the marker names in frame addresses (e.g. @bar2..@bar3-1f is the second bar); result.file has every onset, beat and bar to the millisecond and the loudness curves.'
+            : 'No steady beat was found (see tempo.reason in result.file), so there are no beat or bar markers; onsets are still listed and usable (@onset3).',
         };
       }),
   );
@@ -608,7 +661,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
 
 /** Below the 60 s default request timeout of the MCP SDK clients. */
 export const MAX_WAIT_SECONDS = 50;
-/** Markers aulve_scan lists in its answer (the result file has all of them). */
+/** Markers aulve_scan and aulve_audio list in their answers (the result file has all of them). */
 const MAX_LISTED_MARKERS = 80;
 
 /** A task as the agent sees it, with what to do next. */

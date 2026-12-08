@@ -10,11 +10,12 @@ import { createProject, writeManifest } from '../src/main/project/project-store.
 let base: string;
 let project: OpenProject;
 
-async function writeScan(content: unknown, fingerprint = 'fp1'): Promise<void> {
+async function writeResult(kind: string, content: unknown, fingerprint = 'fp1'): Promise<void> {
   const dir = join(project.dir, 'analysis', 'm1', fingerprint);
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'scan.json'), typeof content === 'string' ? content : JSON.stringify(content));
+  await writeFile(join(dir, `${kind}.json`), typeof content === 'string' ? content : JSON.stringify(content));
 }
+const writeScan = (content: unknown, fingerprint = 'fp1') => writeResult('scan', content, fingerprint);
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'aulve results 测试 '));
@@ -52,6 +53,13 @@ describe('analysis results', () => {
     expect(await loadMarkers(project, 'm1')).toEqual({ cut1: 3 });
     await writeScan({ fingerprint: 'fp1', markers: { cut1: 4, cut2: 50 } });
     expect(await loadMarkers(project, 'm1')).toEqual({ cut1: 4, cut2: 50 });
+  });
+
+  it('merges the markers of the scan and the audio analysis, each with its own names', async () => {
+    await writeResult('audio', { fingerprint: 'fp1', markers: { beat1: 0, beat2: 15, bar1: 0, onset1: 2, cut9: 99 } });
+    expect(await loadMarkers(project, 'm1')).toEqual({ beat1: 0, beat2: 15, bar1: 0, onset1: 2 });
+    await writeScan({ fingerprint: 'fp1', markers: { cut1: 30, shot1: 0, beat7: 3 } });
+    expect(await loadMarkers(project, 'm1')).toEqual({ cut1: 30, shot1: 0, beat1: 0, beat2: 15, bar1: 0, onset1: 2 });
   });
 
   it('lets the stores resolve marker addresses', async () => {
