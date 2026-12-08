@@ -86,6 +86,7 @@ export class EngineManager {
   private readonly logLines: LogLine[] = [];
   private readonly stateListeners = new Set<(s: EngineState) => void>();
   private readonly logListeners = new Set<(l: LogLine) => void>();
+  private readonly notificationListeners = new Set<(method: string, params: unknown) => void>();
   private child: ChildProcess | undefined;
   private client: JsonRpcLineClient | undefined;
   private running: Promise<EngineState> | undefined;
@@ -110,6 +111,12 @@ export class EngineManager {
   onLog(listener: (l: LogLine) => void): () => void {
     this.logListeners.add(listener);
     return () => this.logListeners.delete(listener);
+  }
+
+  /** Engine notifications (e.g. task.update), from this and every later engine process. */
+  onNotification(listener: (method: string, params: unknown) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => this.notificationListeners.delete(listener);
   }
 
   /** Start the engine (no-op if it is already starting or running). Resolves with the final state; never rejects. */
@@ -295,6 +302,10 @@ export class EngineManager {
     });
     const client = new JsonRpcLineClient(child.stdin!, child.stdout!, (noise) => this.log('engine', `[stdout] ${noise}`));
     this.client = client;
+    client.onNotification((method, params) => {
+      if (this.client !== client) return;
+      for (const l of this.notificationListeners) l(method, params);
+    });
 
     child.on('exit', (code, signal) => {
       client.close(new AulveError('E_ENGINE_EXITED', `The engine exited (code ${code ?? signal})`));

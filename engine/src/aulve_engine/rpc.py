@@ -14,11 +14,12 @@ import traceback
 from collections.abc import Callable, Mapping
 from typing import Any, BinaryIO
 
-from . import PROTOCOL_VERSION, __version__
+from . import PROTOCOL_VERSION, __version__, analyses  # noqa: F401 - analyses registers the task kinds
 from .errors import AulveError
 from .frameaddr import MediaContext, create_timeline, resolve_address
 from .health import health
 from .media import analyze_basic, analyze_peaks
+from .tasks import TaskRunner
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -39,6 +40,7 @@ class RpcServer:
         self._in = stdin if stdin is not None else sys.stdin.buffer
         self._out = stdout if stdout is not None else sys.stdout.buffer
         self._lock = threading.Lock()
+        self.tasks = TaskRunner(lambda snapshot: self.notify("task.update", snapshot))
         self._methods: dict[str, Handler] = {
             "engine.health": lambda _params: health(),
             "engine.shutdown": self._shutdown,
@@ -49,6 +51,17 @@ class RpcServer:
             "media.analyze_peaks": lambda params: analyze_peaks(
                 _str_param(params, "path"), _str_param(params, "outDir")
             ),
+            # Long analyses: start returns at once; progress and the result arrive as task.update.
+            "task.start": lambda params: self.tasks.start(
+                _str_param(params, "kind"),
+                _str_param(params, "path"),
+                _str_param(params, "outDir"),
+                _dict_param(params, "params"),
+                _dict_param(params, "meta"),
+            ),
+            "task.status": lambda params: self.tasks.status(_str_param(params, "taskId")),
+            "task.cancel": lambda params: self.tasks.cancel(_str_param(params, "taskId")),
+            "task.list": lambda _params: self.tasks.list(),
         }
 
     def register(self, name: str, handler: Handler) -> None:
@@ -63,8 +76,8 @@ class RpcServer:
     def notify(self, method: str, params: Mapping[str, Any]) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    @staticmethod
-    def _shutdown(_params: Mapping[str, Any]) -> dict[str, bool]:
+    def _shutdown(self, _params: Mapping[str, Any]) -> dict[str, bool]:
+        self.tasks.shutdown()
         return {"ok": True}
 
     def _error(self, req_id: Any, code: int, message: str, data: Any = None) -> None:
@@ -129,6 +142,8 @@ class RpcServer:
             pass
         except KeyboardInterrupt:
             return 130
+        finally:
+            self.tasks.shutdown()
         return 0
 
 
@@ -136,6 +151,15 @@ def _str_param(params: Mapping[str, Any], name: str) -> str:
     value = params[name]
     if not isinstance(value, str) or not value:
         raise TypeError(f"{name} must be a non-empty string")
+    return value
+
+
+def _dict_param(params: Mapping[str, Any], name: str) -> dict[str, Any]:
+    value = params.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{name} must be an object")
     return value
 
 

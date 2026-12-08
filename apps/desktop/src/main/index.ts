@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BrowserWindow, app, shell } from 'electron';
+import { AnalysisTasks } from './analysis/tasks.js';
 import { EngineManager } from './engine/manager.js';
 import { type AppContext, EMPTY_UI, createAndRemember, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
 import { McpManager } from './mcp/manager.js';
@@ -79,7 +80,7 @@ async function main(): Promise<void> {
     uvEnv: { UV_PYTHON_INSTALL_MIRROR: engineSettings.pythonInstallMirror, UV_DEFAULT_INDEX: engineSettings.defaultIndex },
   });
 
-  const ctx: AppContext = { settings, engine, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
+  const ctx: AppContext = { settings, engine, tasks: new AnalysisTasks(engine), window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
   // AULVE_MCP_PORT overrides the port setting (0 picks a free port: tests, smoke).
   const portEnv = process.env.AULVE_MCP_PORT;
   const portOverride = smokeMode ? 0 : portEnv !== undefined && /^\d+$/.test(portEnv) ? Number(portEnv) : undefined;

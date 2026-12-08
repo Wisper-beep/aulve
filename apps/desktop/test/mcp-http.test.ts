@@ -10,6 +10,8 @@ import type { McpState } from '../src/shared/api.js';
 import { isAllowedOrigin, isAuthorized, isLoopbackHost } from '../src/main/mcp/http.js';
 import { McpManager, setupText } from '../src/main/mcp/manager.js';
 import type { McpBackend } from '../src/main/mcp/tools.js';
+import { AnalysisTasks } from '../src/main/analysis/tasks.js';
+import { FakeTaskEngine } from './fake-task-engine.js';
 import { EMPTY_UI, sanitizeUiState } from '../src/main/ui-state.js';
 
 let dir: string;
@@ -23,6 +25,8 @@ const backend: McpBackend = {
   listMedia: async () => [],
   importMedia: async () => ({ added: [], duplicates: [], failed: [] }),
   agentName: () => undefined,
+  tasks: new AnalysisTasks(new FakeTaskEngine()),
+  probe: async () => ({}),
   changed: { annotations: () => undefined, briefs: () => undefined, interpretation: () => undefined, project: () => undefined },
 };
 
@@ -108,7 +112,7 @@ describe('MCP server', () => {
     const { url } = await manager.apply({ enabled: true, port: 47821 });
     const client = new Client({ name: 'claude-code', version: '9.9.9' });
     await client.connect(new StreamableHTTPClientTransport(new URL(url!), { requestInit: { headers: { Authorization: tokenOf(manager) } } }));
-    expect((await client.listTools()).tools.length).toBe(12);
+    expect((await client.listTools()).tools.length).toBe(15);
     const r = (await client.callTool({ name: 'aulve_get_selection', arguments: {} })) as { content: Array<{ text: string }> };
     expect(JSON.parse(r.content[0]!.text)).toMatchObject({ project: null, media: null });
     await client.close();

@@ -1,8 +1,9 @@
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
-import { type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
+import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
+import type { AnalysisTasks } from './analysis/tasks.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
 import type { McpBackend } from './mcp/tools.js';
@@ -12,13 +13,14 @@ import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, s
 import { readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { fetchIntoProject } from './project/media-fetch.js';
-import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline } from './project/media-store.js';
+import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline, probeMedia } from './project/media-store.js';
 import { createProject, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
 
 export interface AppContext {
   settings: SettingsStore;
   engine: EngineManager;
+  tasks: AnalysisTasks;
   window: () => BrowserWindow | undefined;
   currentProject: OpenProject | null;
   /** What the window shows, as it last reported (for aulve_get_selection). */
@@ -37,6 +39,8 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   ctx.watcher?.close();
   ctx.watcher = null;
   ctx.currentProject = project;
+  // Analyses of the previous project are of no use now.
+  ctx.tasks.cancelOthers(project?.dir ?? null);
   ctx.ui = { ...EMPTY_UI };
   if (!project) return;
   // Interpretation files an agent wrote directly are taken in like MCP writes before the window hears of them.
@@ -79,6 +83,8 @@ export function mcpBackend(ctx: AppContext): McpBackend {
     listMedia: (project) => listMedia(project),
     importMedia: (project, paths, mode) => importMedia(project, paths, mode, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
     agentName: () => ctx.mcp?.getState().client?.name,
+    tasks: ctx.tasks,
+    probe: (project, mediaId) => probeMedia(project, mediaId, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
     changed: {
       annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
       briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
@@ -266,6 +272,16 @@ export function registerIpc(ctx: AppContext): void {
     fetching?.abort();
   });
   ipcMain.handle(IPC.mediaList, () => asResult(() => listMedia(requireProject(ctx))));
+
+  // Background analyses. Updates of the open project's tasks go to the window (from the app or an agent).
+  ipcMain.handle(IPC.analysisList, () => (ctx.currentProject ? ctx.tasks.list(ctx.currentProject.dir) : []));
+  ipcMain.handle(IPC.analysisStart, (_e, request: AnalysisRequest) =>
+    asResult(() => ctx.tasks.start(requireProject(ctx), { media: String(request?.media), kind: String(request?.kind), params: request?.params && typeof request.params === 'object' ? request.params : {} }, 'app')),
+  );
+  ipcMain.handle(IPC.analysisCancel, (_e, taskId: string) => asResult(() => ctx.tasks.cancel(String(taskId))));
+  ctx.tasks.onUpdate((task) => {
+    if (ctx.currentProject && task.meta.project === ctx.currentProject.dir) ctx.window()?.webContents.send(IPC.analysisTaskEvent, task);
+  });
   ipcMain.handle(IPC.mediaTimeline, (_e, id: string) => asResult(() => loadTimeline(requireProject(ctx), String(id))));
   ipcMain.handle(IPC.mediaPeaks, (_e, id: string) =>
     asResult(() => loadPeaks(requireProject(ctx), String(id), (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs))),

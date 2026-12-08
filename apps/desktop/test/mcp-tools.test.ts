@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MediaItem, OpenProject, UiState } from '../src/shared/api.js';
 import { EMPTY_UI } from '../src/main/ui-state.js';
 import { type McpBackend, createAulveMcpServer } from '../src/main/mcp/tools.js';
+import { AnalysisTasks } from '../src/main/analysis/tasks.js';
+import { FakeTaskEngine } from './fake-task-engine.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
 import { createBrief, getBrief, markBriefSent, updateBrief } from '../src/main/project/brief-store.js';
 import { writeFeedback } from '../src/main/project/interpretation-store.js';
@@ -23,6 +25,8 @@ const timelines: Record<string, TimelineSpec> = {
   m2: { kind: 'cfr', fps: [30000, 1001], frameCount: 1200 },
 };
 const opts = { timeline: async (id: string) => timelines[id] as TimelineSpec };
+let engine: FakeTaskEngine;
+let tasks: AnalysisTasks;
 
 function backend(): McpBackend {
   return {
@@ -39,6 +43,8 @@ function backend(): McpBackend {
       p.manifest.media.map((ref): MediaItem => ({ ref, absPath: join(p.dir, ref.path), status: 'ok', summary: { fingerprint: `fp-${ref.id}`, format: 'webm', duration: [3, 1], hasVideo: true, hasAudio: true, width: 320, height: 180, frameCount: 90, nominalFps: [30, 1], vfr: false } })),
     importMedia: async () => ({ added: [], duplicates: [], failed: [] }),
     agentName: () => 'test-agent',
+    tasks,
+    probe: async (p, id) => ({ media: id, path: join(p.dir, 'media', `${id}.webm`), streams: [{ index: 0, type: 'video', codec: 'vp9' }] }),
     changed: {
       annotations: (id) => changes.push(`annotations:${id}`),
       briefs: () => changes.push('briefs'),
@@ -67,6 +73,8 @@ beforeEach(async () => {
   project = { ...created, manifest };
   ui = { ...EMPTY_UI };
   changes.length = 0;
+  engine = new FakeTaskEngine();
+  tasks = new AnalysisTasks(engine);
   const [a, b] = InMemoryTransport.createLinkedPair();
   await createAulveMcpServer(backend()).connect(a);
   client = new Client({ name: 'test-client', version: '1.0.0' });
@@ -83,6 +91,7 @@ describe('MCP tools', () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'aulve_add_annotation',
+      'aulve_cancel_task',
       'aulve_get_active_brief',
       'aulve_get_brief',
       'aulve_get_interpretation_feedback',
@@ -91,8 +100,10 @@ describe('MCP tools', () => {
       'aulve_list_annotations',
       'aulve_list_briefs',
       'aulve_list_media',
+      'aulve_probe',
       'aulve_project_info',
       'aulve_resolve_address',
+      'aulve_task_status',
       'aulve_write_interpretation',
     ]);
     expect(tools.find((t) => t.name === 'aulve_list_media')?.annotations?.readOnlyHint).toBe(true);
@@ -240,6 +251,40 @@ describe('MCP tools', () => {
     // A good write over MCP replaces it.
     expect(await call('aulve_write_interpretation', { brief: 'b-0001', summary: 'z' })).toMatchObject({ interpretation: { revision: 2, via: 'mcp' } });
     expect(await call('aulve_get_interpretation_feedback', { brief: 'b-0001' })).toMatchObject({ status: 'waiting', revision: 2 });
+  });
+
+  it('probes a media, by default the one open in the app', async () => {
+    expect(await call('aulve_probe', { media: 'm2' })).toMatchObject({ media: 'm2', streams: [{ codec: 'vp9' }] });
+    expect(await callError('aulve_probe')).toContain('E_NO_MEDIA');
+    ui = { ...ui, mediaId: 'm1' };
+    expect(await call('aulve_probe')).toMatchObject({ media: 'm1' });
+    expect(await callError('aulve_probe', { media: 'm9' })).toContain('E_UNKNOWN_MEDIA');
+  });
+
+  it('follows, waits for and cancels background tasks of the open project', async () => {
+    const a = await tasks.start(project!, { media: 'm1', kind: 'scan' }, 'app');
+    const b = await tasks.start(project!, { media: 'm2', kind: 'scan' }, 'agent');
+    engine.emit(a.taskId, { state: 'running', progress: { fraction: 0.256, message: 'frame 23/90' } });
+
+    const running = await call<Record<string, unknown>>('aulve_task_status', { task_id: a.taskId });
+    expect(running).toMatchObject({ task_id: a.taskId, kind: 'scan', media: 'm1', started_by: 'app', state: 'running', progress: 25.6, progress_message: 'frame 23/90' });
+    expect(running.next).toContain('wait_seconds');
+
+    setTimeout(() => engine.finish(a.taskId, { cuts: 4 }), 30);
+    const done = await call<Record<string, unknown>>('aulve_task_status', { task_id: a.taskId, wait_seconds: 5 });
+    expect(done).toMatchObject({ state: 'done', result: { summary: { cuts: 4 } } });
+    expect(done.next).toContain('result.file');
+
+    const all = await call<{ tasks: Array<{ task_id: string }> }>('aulve_task_status');
+    expect(all.tasks.map((t) => t.task_id)).toEqual([a.taskId, b.taskId]);
+
+    expect(await call('aulve_cancel_task', { task_id: b.taskId })).toMatchObject({ task_id: b.taskId, state: 'cancelled' });
+    expect(await callError('aulve_task_status', { task_id: 't-nope' })).toContain('E_TASK_NOT_FOUND');
+
+    // A task of another project is not this project's business.
+    const other = await tasks.start({ ...project!, dir: join(base, 'other') }, { media: 'm1', kind: 'scan' }, 'app');
+    expect(await callError('aulve_task_status', { task_id: other.taskId })).toContain('another project');
+    expect(await callError('aulve_cancel_task', { task_id: other.taskId })).toContain('another project');
   });
 
   it('says when no project is open', async () => {

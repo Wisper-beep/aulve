@@ -47,7 +47,7 @@ export interface Session {
 
 /** After a failed test: a screenshot plus what the page shows (notice text, focus), to tell app bugs from test races. */
 export async function captureFailure(page: Page, name: string): Promise<void> {
-  const file = join(outDir, `FAILED ${name.replace(/[^w一-鿿-]+/g, '_').slice(0, 80)}.png`);
+  const file = join(outDir, `FAILED ${name.replace(/[^\w一-鿿-]+/g, '_').slice(0, 80)}.png`);
   await page.screenshot({ path: file }).catch(() => undefined);
   const state = await page
     .evaluate('({ notice: document.querySelector("[data-testid=notice]")?.innerText ?? null, focus: document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.tagName ?? null })')
@@ -70,7 +70,8 @@ export async function startSession(projectName: string, clipNames: string[]): Pr
     // CI runners cannot set up Chromium's SUID sandbox on Linux.
     args: [...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []), mainJs, project.dir],
     // A free MCP port per run, so suites never collide with each other or with a running Aulve.
-    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata'), AULVE_MCP_PORT: '0' },
+    // AULVE_ENGINE_DEBUG registers the engine's debug.wait task (a slow, resumable test analysis).
+    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata'), AULVE_MCP_PORT: '0', AULVE_ENGINE_DEBUG: '1' },
   });
   app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
   const page = await app.firstWindow();

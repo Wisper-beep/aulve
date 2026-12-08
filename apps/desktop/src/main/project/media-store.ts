@@ -75,7 +75,7 @@ async function copyIntoProject(projectDir: string, file: string): Promise<string
   throw new AulveError('E_COPY_FAILED', `Could not find a free file name for ${basename(file)} in media/`);
 }
 
-function analysisDir(projectDir: string, id: string): string {
+export function analysisDir(projectDir: string, id: string): string {
   return join(projectDir, 'analysis', id);
 }
 
@@ -218,4 +218,25 @@ export async function loadPeaks(project: OpenProject, id: string, engine: Engine
   const fresh = await read();
   if (!fresh) throw new AulveError('E_PEAKS_FAILED', `Could not read the waveform of ${id}`);
   return fresh;
+}
+
+/** Everything the probe knows about one media (aulve_probe): summary, streams and the analysis files. */
+export async function probeMedia(project: OpenProject, id: string, engine: EngineRequest) {
+  const ref = project.manifest.media.find((m) => m.id === id);
+  if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `No media "${id}" in this project`, 'aulve_list_media lists the media ids.');
+  const path = absoluteMediaPath(project.dir, ref);
+  if (!(await exists(path))) throw new AulveError('E_MEDIA_NOT_FOUND', `The file of ${id} is missing: ${path}`, 'Relink or re-import the media.');
+  // Cached since import: answers in milliseconds unless the file changed.
+  const result = await engine<AnalyzeResult>('media.analyze_basic', { path, outDir: analysisDir(project.dir, id) }, 10 * 60_000);
+  const probe = ProbeFileSchema.parse(await readJson(result.files.probe));
+  const timeline = result.files.timeline ? TimelineFileSchema.parse(await readJson(result.files.timeline)) : null;
+  return {
+    media: id,
+    path,
+    ...summarize(probe, timeline),
+    size: probe.size,
+    streams: probe.streams,
+    origin: timeline?.origin ?? null,
+    files: result.files,
+  };
 }

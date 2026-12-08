@@ -1,0 +1,129 @@
+/**
+ * Background analyses (docs/01-DESIGN.md section 7): the app's side of the engine's task runner
+ * (engine/src/aulve_engine/tasks.py). Starts tasks for project media, keeps the latest snapshot of
+ * each from the engine's task.update notifications, and lets the window and the MCP tools follow,
+ * wait for and cancel them.
+ *
+ * Plain Node (no Electron imports) so it can be tested with a fake engine.
+ */
+import { AulveError } from '@aulve/core';
+import type { AnalysisRequest, AnalysisTask, EngineState, OpenProject } from '../../shared/api.js';
+import { absoluteMediaPath, analysisDir } from '../project/media-store.js';
+
+/** What the tasks need from the engine manager. */
+export interface TaskEngine {
+  request<T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>;
+  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  onState(listener: (state: EngineState) => void): () => void;
+}
+
+const KEEP = 200;
+const RANK: Record<AnalysisTask['state'], number> = { queued: 0, running: 1, done: 2, failed: 2, cancelled: 2 };
+
+export const isFinished = (t: AnalysisTask): boolean => RANK[t.state] === 2;
+
+export class AnalysisTasks {
+  private readonly tasks = new Map<string, AnalysisTask>();
+  private readonly listeners = new Set<(task: AnalysisTask) => void>();
+
+  constructor(private readonly engine: TaskEngine) {
+    engine.onNotification((method, params) => {
+      if (method === 'task.update' && params && typeof params === 'object' && 'taskId' in params) this.update(params as AnalysisTask);
+    });
+    engine.onState((state) => {
+      if (state.phase !== 'ready') this.engineGone();
+    });
+  }
+
+  onUpdate(listener: (task: AnalysisTask) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Start (or join, or take from the cache) an analysis of one media of the project. */
+  async start(project: OpenProject, request: AnalysisRequest, source: 'app' | 'agent'): Promise<AnalysisTask> {
+    const ref = project.manifest.media.find((m) => m.id === request.media);
+    if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `No media "${request.media}" in this project`, 'aulve_list_media lists the media ids.');
+    const snapshot = await this.engine.request<AnalysisTask>(
+      'task.start',
+      {
+        kind: request.kind,
+        path: absoluteMediaPath(project.dir, ref),
+        outDir: analysisDir(project.dir, ref.id),
+        params: request.params ?? {},
+        meta: { project: project.dir, media: ref.id, source },
+      },
+      60_000,
+    );
+    this.update(snapshot);
+    return this.tasks.get(snapshot.taskId) ?? snapshot;
+  }
+
+  get(taskId: string): AnalysisTask {
+    const task = this.tasks.get(taskId);
+    if (!task) throw new AulveError('E_TASK_NOT_FOUND', `No task "${taskId}"`, 'Tasks are forgotten when Aulve or its engine restarts; start the analysis again (results are cached).');
+    return task;
+  }
+
+  /** Tasks, oldest first; only those of `projectDir` when given. */
+  list(projectDir?: string): AnalysisTask[] {
+    const all = [...this.tasks.values()];
+    return projectDir === undefined ? all : all.filter((t) => t.meta.project === projectDir);
+  }
+
+  /** Cancel a task; resolves once it has stopped (a running task stops at its next progress report), or after 5 s. */
+  async cancel(taskId: string): Promise<AnalysisTask> {
+    const task = this.get(taskId);
+    if (isFinished(task)) return task;
+    this.update(await this.engine.request<AnalysisTask>('task.cancel', { taskId }, 10_000));
+    return this.wait(taskId, 5_000);
+  }
+
+  /** Cancel the unfinished tasks that do not belong to `projectDir` (another project was opened). */
+  cancelOthers(projectDir: string | null): void {
+    for (const t of this.tasks.values()) {
+      if (!isFinished(t) && t.meta.project !== projectDir) void this.cancel(t.taskId).catch(() => undefined);
+    }
+  }
+
+  /** The task once it has finished, or as it is after `ms` (or when `signal` aborts). */
+  wait(taskId: string, ms: number, signal?: AbortSignal): Promise<AnalysisTask> {
+    const task = this.get(taskId);
+    if (isFinished(task) || ms <= 0 || signal?.aborted) return Promise.resolve(task);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        off();
+        signal?.removeEventListener('abort', done);
+        resolve(this.get(taskId));
+      };
+      const timer = setTimeout(done, ms);
+      const off = this.onUpdate((t) => {
+        if (t.taskId === taskId && isFinished(t)) done();
+      });
+      signal?.addEventListener('abort', done);
+    });
+  }
+
+  private update(next: AnalysisTask): void {
+    const prev = this.tasks.get(next.taskId);
+    // Notifications and the start/cancel answers can arrive out of order; never go back.
+    if (prev && (RANK[next.state] < RANK[prev.state] || (isFinished(prev) && prev.state !== next.state))) return;
+    this.tasks.set(next.taskId, next); // an existing key keeps its place: the list stays oldest first
+    const finished = [...this.tasks.values()].filter(isFinished);
+    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP))) this.tasks.delete(old.taskId);
+    for (const l of this.listeners) l(next);
+  }
+
+  private engineGone(): void {
+    for (const t of [...this.tasks.values()]) {
+      if (isFinished(t)) continue;
+      this.update({
+        ...t,
+        state: 'failed',
+        finishedAt: Date.now(),
+        error: { code: 'E_ENGINE_STOPPED', message: 'The analysis engine stopped before the task finished', hint: 'Start the analysis again once the engine is ready; finished results are cached.' },
+      });
+    }
+  }
+}

@@ -81,6 +81,7 @@ import { BriefComposer, type ComposerInit, type SourceOption } from './component
 import { BriefView, BriefsPanel } from './components/Briefs';
 import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
+import { TaskStatus } from './components/TaskStatus';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
@@ -866,6 +867,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           <footer className={styles.status}>
             <EngineStatus engine={engine} />
             <McpStatus />
+            <TaskStatus projectDir={project?.dir ?? null} />
           </footer>
 
           {/* Notices sit over the preview column only, so they never cover the panels or the inspector. */}

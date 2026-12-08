@@ -176,6 +176,36 @@ export interface FetchReport extends ImportReport {
   url: string;
 }
 
+export type AnalysisTaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+/** A background analysis in the engine (engine/src/aulve_engine/tasks.py `Task.snapshot`). */
+export interface AnalysisTask {
+  taskId: string;
+  kind: string;
+  /** Human label of the kind, e.g. "Cuts and motion". */
+  title: string;
+  /** Every parameter, defaults included. */
+  params: Record<string, unknown>;
+  /** Set by the app: project folder, media id, who started it. */
+  meta: { project?: string; media?: string; source?: 'app' | 'agent' };
+  state: AnalysisTaskState;
+  progress: { fraction: number | null; message: string | null };
+  /** Done straight from an earlier result with the same media content and parameters. */
+  cached: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  /** When done: a short summary, the result file (summary first, then the detail) and extra files. */
+  result?: { summary: Record<string, unknown>; file: string; files: Record<string, string> };
+  error?: AulveErrorInfo;
+}
+
+export interface AnalysisRequest {
+  media: string;
+  kind: string;
+  params?: Record<string, unknown>;
+}
+
 export type MediaTimeline = TimelineFile;
 
 export interface MediaPeaks {
@@ -261,6 +291,14 @@ export interface AulveApi {
     cancelFetch(): Promise<void>;
     onFetchProgress(listener: (p: FetchProgress) => void): () => void;
   };
+  analysis: {
+    /** Tasks of the open project, oldest first. */
+    list(): Promise<AnalysisTask[]>;
+    start(request: AnalysisRequest): Promise<Result<AnalysisTask>>;
+    cancel(taskId: string): Promise<Result<AnalysisTask>>;
+    /** Every change of a task (started, progress, finished), from the app or an agent. */
+    onTask(listener: (task: AnalysisTask) => void): () => void;
+  };
   engine: {
     state(): Promise<EngineState>;
     logs(): Promise<LogLine[]>;
@@ -328,6 +366,10 @@ export const IPC = {
   mediaFetchUrl: 'media:fetch-url',
   mediaFetchCancel: 'media:fetch-cancel',
   mediaFetchProgressEvent: 'media:fetch-progress-event',
+  analysisList: 'analysis:list',
+  analysisStart: 'analysis:start',
+  analysisCancel: 'analysis:cancel',
+  analysisTaskEvent: 'analysis:task-event',
   projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',
   engineLogs: 'engine:logs',

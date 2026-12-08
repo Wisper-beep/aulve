@@ -49,6 +49,20 @@ const en = {
   'fetch.urlPlaceholder': 'Paste a video link, or the share text copied from an app',
   'fetch.urlInvalid': 'No web link found. Paste a link that starts with http:// or https://, or share text that contains one.',
   'fetch.found': 'Found link: {url}',
+  'tasks.title': 'Analyses',
+  'tasks.running': '{n} analyzing',
+  'tasks.finished': '{n} finished',
+  'tasks.failedCount': '{n} failed',
+  'tasks.state.queued': 'Waiting',
+  'tasks.state.running': 'Running',
+  'tasks.state.done': 'Done',
+  'tasks.state.failed': 'Failed',
+  'tasks.state.cancelled': 'Cancelled',
+  'tasks.cached': 'from cache',
+  'tasks.byAgent': 'started by the agent',
+  'tasks.cancel': 'Cancel',
+  'tasks.clear': 'Clear finished',
+  'tasks.kind.debug.wait': 'Test task',
   'fetch.quality': 'Quality',
   'fetch.quality.720': 'Up to 720p',
   'fetch.quality.1080': 'Up to 1080p',
@@ -327,6 +341,20 @@ const zh: Record<MessageKey, string> = {
   'fetch.urlPlaceholder': '粘贴视频链接，或 App 里复制的分享文字',
   'fetch.urlInvalid': '没有找到网页链接。请粘贴以 http:// 或 https:// 开头的链接，或包含链接的分享文字。',
   'fetch.found': '识别到链接：{url}',
+  'tasks.title': '分析任务',
+  'tasks.running': '分析中 {n} 项',
+  'tasks.finished': '已完成 {n} 项',
+  'tasks.failedCount': '{n} 项失败',
+  'tasks.state.queued': '排队中',
+  'tasks.state.running': '运行中',
+  'tasks.state.done': '已完成',
+  'tasks.state.failed': '失败',
+  'tasks.state.cancelled': '已取消',
+  'tasks.cached': '来自缓存',
+  'tasks.byAgent': 'agent 发起',
+  'tasks.cancel': '取消',
+  'tasks.clear': '清除已完成',
+  'tasks.kind.debug.wait': '测试任务',
   'fetch.quality': '画质',
   'fetch.quality.720': '最高 720p',
   'fetch.quality.1080': '最高 1080p',
@@ -569,6 +597,9 @@ export function translator(language: Language): Translate {
 }
 
 export const phaseKey = (phase: EnginePhase): MessageKey => `phase.${phase}`;
+
+/** Whether a key is in the message tables (for keys built at run time, e.g. per analysis kind). */
+export const hasMessage = (key: string): key is MessageKey => key in en;
 
 export const I18nContext = createContext<{ language: Language; t: Translate }>({ language: 'en', t: translator('en') });
 

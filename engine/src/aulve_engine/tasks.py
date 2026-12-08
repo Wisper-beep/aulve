@@ -1,0 +1,424 @@
+"""Analysis tasks: run in the background, report progress, can be cancelled and resumed, cached.
+
+docs/01-DESIGN.md section 7, output conventions. Every analysis (scan, audio, frames, ...) is an
+``AnalysisKind``. ``TaskRunner`` runs them on a small thread pool so the JSON-RPC loop stays free
+for quick requests, and reports each change as a ``task.update`` notification.
+
+- Cache: one JSON per (media content fingerprint, kind, parameters) in ``<outDir>/<fingerprint>/``,
+  named ``<kind>.json`` for the default parameters and ``<kind>-<hash>.json`` otherwise. The file
+  holds the summary first and the detail after it. A repeat request returns it without running.
+- The same request while one is queued or running joins that task instead of starting another.
+- Cancel: the task stops at its next ``ctx.progress()`` / ``ctx.check()``.
+- Resume: ``ctx.work_dir`` survives a cancel or failure (it is removed after success), so a kind
+  can keep partial work there and continue from it the next time.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import sys
+import threading
+import time
+import traceback
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .errors import AulveError
+from .media import fingerprint
+
+#: Bump to rebuild every cached analysis (each kind also has its own version).
+TASKS_VERSION = 1
+#: Finished tasks kept in memory for status queries.
+KEEP_FINISHED = 200
+#: Progress notifications per task are sent at most this often (state changes always are).
+PROGRESS_INTERVAL = 0.1
+
+TERMINAL = ("done", "failed", "cancelled")
+
+
+class Cancelled(Exception):
+    """Raised inside a task by ``ctx.progress()`` / ``ctx.check()`` once it has been cancelled."""
+
+
+@dataclass
+class AnalysisOutput:
+    #: A few key numbers, returned to the caller and written first in the result file.
+    summary: dict[str, Any]
+    #: Everything else, written after the summary; read on demand from the file.
+    detail: dict[str, Any] = field(default_factory=dict)
+    #: Extra files the analysis wrote (images, binary data): name -> path relative to the cache folder.
+    files: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class AnalysisKind:
+    name: str
+    #: Schema id of the result file, e.g. "aulve.scan/1".
+    schema: str
+    #: Bump when the output changes, so cached results are rebuilt.
+    version: int
+    #: Every parameter with its default. Requests may only use these keys.
+    defaults: Mapping[str, Any]
+    run: Callable[[TaskContext, Path, dict[str, Any]], AnalysisOutput]
+    #: Optional check of the merged parameters; raise AulveError("E_TASK_BAD_PARAMS", ...) to refuse.
+    validate: Callable[[dict[str, Any]], None] | None = None
+    #: Short human label, e.g. "Cuts and motion".
+    title: str = ""
+
+
+REGISTRY: dict[str, AnalysisKind] = {}
+
+
+def register(kind: AnalysisKind) -> AnalysisKind:
+    REGISTRY[kind.name] = kind
+    return kind
+
+
+def _canonical(params: Mapping[str, Any]) -> str:
+    return json.dumps(params, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def normalize_params(kind: AnalysisKind, given: Mapping[str, Any] | None) -> dict[str, Any]:
+    given = dict(given or {})
+    unknown = sorted(set(given) - set(kind.defaults))
+    if unknown:
+        raise AulveError(
+            "E_TASK_BAD_PARAMS",
+            f"Unknown parameter(s) for {kind.name}: {', '.join(unknown)}",
+            f"Parameters of {kind.name}: {', '.join(sorted(kind.defaults)) or '(none)'}.",
+        )
+    params = {**kind.defaults, **given}
+    for key, default in kind.defaults.items():
+        value = params[key]
+        if default is None or value is None:
+            continue
+        ok = (
+            isinstance(value, bool)
+            if isinstance(default, bool)
+            else (isinstance(value, (int, float)) and not isinstance(value, bool))
+            if isinstance(default, (int, float))
+            else isinstance(value, type(default))
+        )
+        if not ok:
+            raise AulveError(
+                "E_TASK_BAD_PARAMS",
+                f"{kind.name}.{key} must be a {type(default).__name__}, got {value!r}",
+                f"The default is {default!r}.",
+            )
+    if kind.validate:
+        kind.validate(params)
+    return params
+
+
+def result_name(kind: AnalysisKind, params: Mapping[str, Any]) -> str:
+    """``<kind>.json`` for the default parameters, ``<kind>-<hash>.json`` otherwise."""
+    if _canonical(params) == _canonical(kind.defaults):
+        return f"{kind.name}.json"
+    digest = hashlib.blake2b(_canonical(params).encode(), digest_size=5).hexdigest()
+    return f"{kind.name}-{digest}.json"
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_result(path: Path, kind: AnalysisKind, fp: str, params: Mapping[str, Any]) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(data, dict)
+        and data.get("schema") == kind.schema
+        and data.get("fingerprint") == fp
+        and data.get("tasksVersion") == TASKS_VERSION
+        and data.get("kindVersion") == kind.version
+        and _canonical(data.get("params") or {}) == _canonical(params)
+        and all((path.parent / rel).is_file() for rel in (data.get("files") or {}).values())
+    ):
+        return data
+    return None
+
+
+def _result_of(data: Mapping[str, Any], path: Path) -> dict[str, Any]:
+    """What callers get: the summary and where the detail is (absolute paths)."""
+    folder = path.parent
+    return {
+        "summary": data.get("summary", {}),
+        "file": str(path),
+        "files": {name: str(folder / rel) for name, rel in (data.get("files") or {}).items()},
+    }
+
+
+class TaskContext:
+    """What a running analysis uses to report progress, notice a cancel, and keep files."""
+
+    def __init__(self, task: Task, folder: Path, work_dir: Path, on_progress: Callable[[], None]) -> None:
+        self._task = task
+        #: The media's cache folder (``<outDir>/<fingerprint>/``); put extra files here.
+        self.folder = folder
+        #: Survives cancel and failure, removed after success: keep partial work here to resume.
+        self.work_dir = work_dir
+        self._on_progress = on_progress
+
+    @property
+    def cancelled(self) -> bool:
+        return self._task.cancel_event.is_set()
+
+    def check(self) -> None:
+        if self._task.cancel_event.is_set():
+            raise Cancelled
+
+    def progress(self, fraction: float | None, message: str | None = None) -> None:
+        """Report progress (0-1, or None when unknown) and stop here if the task was cancelled."""
+        self.check()
+        if fraction is not None:
+            fraction = min(1.0, max(0.0, float(fraction)))
+        self._task.progress = {"fraction": fraction, "message": message}
+        self._on_progress()
+
+
+@dataclass
+class Task:
+    id: str
+    kind: AnalysisKind
+    params: dict[str, Any]
+    path: Path
+    folder: Path
+    result_path: Path
+    key: str
+    meta: dict[str, Any]
+    state: str = "queued"
+    progress: dict[str, Any] = field(default_factory=lambda: {"fraction": None, "message": None})
+    cached: bool = False
+    created_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    started_at: int | None = None
+    finished_at: int | None = None
+    result: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    future: Future[None] | None = None
+    last_notified: float = 0.0
+
+    def snapshot(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "taskId": self.id,
+            "kind": self.kind.name,
+            "title": self.kind.title or self.kind.name,
+            "params": self.params,
+            "meta": self.meta,
+            "state": self.state,
+            "progress": dict(self.progress),
+            "cached": self.cached,
+            "createdAt": self.created_at,
+            "startedAt": self.started_at,
+            "finishedAt": self.finished_at,
+        }
+        if self.result is not None:
+            out["result"] = self.result
+        if self.error is not None:
+            out["error"] = self.error
+        return out
+
+
+def default_workers() -> int:
+    configured = os.environ.get("AULVE_ENGINE_WORKERS")
+    if configured and configured.isdigit() and int(configured) > 0:
+        return int(configured)
+    return max(1, min(3, (os.cpu_count() or 2) // 2))
+
+
+class TaskRunner:
+    def __init__(
+        self,
+        notify: Callable[[dict[str, Any]], None],
+        workers: int | None = None,
+        registry: Mapping[str, AnalysisKind] | None = None,
+    ) -> None:
+        self._notify = notify
+        self._registry = registry if registry is not None else REGISTRY
+        self._pool = ThreadPoolExecutor(max_workers=workers or default_workers(), thread_name_prefix="aulve-task")
+        self._lock = threading.Lock()
+        self._tasks: OrderedDict[str, Task] = OrderedDict()
+        self._active: dict[str, Task] = {}  # key -> queued or running task
+
+    # -- requests ---------------------------------------------------------------------------------
+
+    def start(
+        self,
+        kind_name: str,
+        path: str,
+        out_dir: str,
+        params: Mapping[str, Any] | None = None,
+        meta: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        kind = self._registry.get(kind_name)
+        if kind is None:
+            raise AulveError(
+                "E_TASK_UNKNOWN_KIND",
+                f"No analysis called {kind_name!r}",
+                f"Available: {', '.join(sorted(self._registry)) or '(none)'}.",
+            )
+        merged = normalize_params(kind, params)
+        media = Path(path)
+        if not media.is_file():
+            raise AulveError(
+                "E_MEDIA_NOT_FOUND", f"Media file not found: {media}", "Check the path, or relink the media."
+            )
+        fp = fingerprint(media)
+        folder = Path(out_dir) / fp
+        result_path = folder / result_name(kind, merged)
+        key = f"{Path(out_dir).resolve()}|{fp}|{kind.name}|{_canonical(merged)}"
+
+        with self._lock:
+            running = self._active.get(key)
+            if running is not None:
+                return running.snapshot()
+            task = Task(
+                id=f"t-{secrets.token_hex(4)}",
+                kind=kind,
+                params=merged,
+                path=media,
+                folder=folder,
+                result_path=result_path,
+                key=key,
+                meta=dict(meta or {}),
+            )
+            cached = _read_result(result_path, kind, fp, merged)
+            if cached is not None:
+                task.state, task.cached = "done", True
+                task.started_at = task.finished_at = task.created_at
+                task.result = _result_of(cached, result_path)
+                task.progress = {"fraction": 1.0, "message": None}
+                self._remember(task)
+            else:
+                self._remember(task)
+                self._active[key] = task
+                task.future = self._pool.submit(self._run, task, fp)
+        self._send(task, force=True)
+        return task.snapshot()
+
+    def status(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise AulveError(
+                    "E_TASK_NOT_FOUND",
+                    f"No task {task_id!r}",
+                    "Tasks are forgotten when the engine restarts; start the analysis again (results are cached).",
+                )
+            return task.snapshot()
+
+    def list(self) -> dict[str, Any]:
+        with self._lock:
+            return {"tasks": [t.snapshot() for t in self._tasks.values()]}
+
+    def cancel(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise AulveError("E_TASK_NOT_FOUND", f"No task {task_id!r}", "It may have finished long ago.")
+            if task.state in TERMINAL:
+                return task.snapshot()
+            task.cancel_event.set()
+            if task.state == "queued" and task.future is not None and task.future.cancel():
+                self._finish(task, "cancelled")
+        if task.state == "cancelled":
+            self._send(task, force=True)
+        return task.snapshot()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            for task in self._active.values():
+                task.cancel_event.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    # -- internals --------------------------------------------------------------------------------
+
+    def _remember(self, task: Task) -> None:
+        self._tasks[task.id] = task
+        finished = [t for t in self._tasks.values() if t.state in TERMINAL]
+        for old in finished[: max(0, len(finished) - KEEP_FINISHED)]:
+            del self._tasks[old.id]
+
+    def _finish(self, task: Task, state: str) -> None:
+        """Call with the lock held."""
+        task.state = state
+        task.finished_at = int(time.time() * 1000)
+        if self._active.get(task.key) is task:
+            del self._active[task.key]
+
+    def _send(self, task: Task, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - task.last_notified < PROGRESS_INTERVAL:
+            return
+        task.last_notified = now
+        try:
+            self._notify(task.snapshot())
+        except Exception:  # noqa: BLE001 - a broken pipe must not kill the task
+            traceback.print_exc(file=sys.stderr)
+
+    def _run(self, task: Task, fp: str) -> None:
+        kind = task.kind
+        work_dir = task.folder / ".partial" / task.result_path.stem
+        with self._lock:
+            if task.cancel_event.is_set():
+                self._finish(task, "cancelled")
+                cancelled_early = True
+            else:
+                task.state = "running"
+                task.started_at = int(time.time() * 1000)
+                cancelled_early = False
+        self._send(task, force=True)
+        if cancelled_early:
+            return
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            ctx = TaskContext(task, task.folder, work_dir, lambda: self._send(task))
+            output = kind.run(ctx, task.path, dict(task.params))
+            data = {
+                "schema": kind.schema,
+                "fingerprint": fp,
+                "tasksVersion": TASKS_VERSION,
+                "kindVersion": kind.version,
+                "engine": __version__,
+                "params": task.params,
+                "summary": output.summary,
+                "files": output.files,
+                **output.detail,
+            }
+            _write_json(task.result_path, data)
+            shutil.rmtree(work_dir, ignore_errors=True)
+            with self._lock:
+                task.result = _result_of(data, task.result_path)
+                task.progress = {"fraction": 1.0, "message": None}
+                self._finish(task, "done")
+        except Cancelled:
+            with self._lock:
+                self._finish(task, "cancelled")
+        except AulveError as e:
+            with self._lock:
+                task.error = e.to_json()
+                self._finish(task, "failed")
+        except Exception as e:  # noqa: BLE001 - report every failure
+            traceback.print_exc(file=sys.stderr)
+            with self._lock:
+                task.error = {
+                    "code": "E_TASK_FAILED",
+                    "message": f"{kind.name} failed: {e!r}",
+                    "hint": "See the engine log for details.",
+                }
+                self._finish(task, "failed")
+        self._send(task, force=True)

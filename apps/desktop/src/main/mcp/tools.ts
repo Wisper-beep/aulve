@@ -1,6 +1,7 @@
 /**
- * The Aulve MCP tools (docs/01-DESIGN.md section 8.3), M1 subset: project,
- * media, selection, frame addresses, annotations, briefs and interpretations.
+ * The Aulve MCP tools (docs/01-DESIGN.md section 8.3): project, media,
+ * selection, frame addresses, annotations, briefs, interpretations, and (M2)
+ * analyses with their background tasks.
  * Plain Node: app state comes from the backend, so the tools are tested
  * without Electron.
  */
@@ -27,7 +28,8 @@ import {
   resolveAnnotationAt,
 } from '@aulve/core';
 import { z } from 'zod';
-import type { ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
+import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
+import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
 import { getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
@@ -43,6 +45,10 @@ export interface McpBackend {
   importMedia(project: OpenProject, paths: string[], mode: ImportMode): Promise<ImportReport>;
   /** Name of the MCP client that last connected, recorded as the interpretation's author. */
   agentName(): string | undefined;
+  /** Background analyses (shared with the window). */
+  tasks: Pick<AnalysisTasks, 'start' | 'get' | 'list' | 'cancel' | 'wait'>;
+  /** Probe facts of one media: summary, streams, analysis files. */
+  probe(project: OpenProject, mediaId: string): Promise<unknown>;
   /** Tell the window that files changed (the file watcher also notices, but later). */
   changed: { annotations(mediaId: string): void; briefs(): void; interpretation(briefId: string): void; project(): void };
 }
@@ -53,6 +59,7 @@ export const SERVER_INSTRUCTIONS = [
   'Times are Aulve frame addresses; aulve_project_info explains them and aulve_resolve_address converts one to frames and seconds.',
   'Annotations listed in a brief\'s "keep" must not change.',
   'Before acting on a brief, write your understanding with aulve_write_interpretation; the person sees it in the app (times on the timeline) and confirms, answers your questions or asks for changes. Read that with aulve_get_interpretation_feedback and act only once they have confirmed.',
+  'Long analyses run in the background as tasks that the person also sees in the app: follow one with aulve_task_status (wait_seconds keeps the call open until it finishes). Results are cached, so asking again is cheap.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -69,7 +76,7 @@ const LAYOUT = {
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
   'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status and sent_at belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
   'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
-  'analysis/': 'analysis results (rebuildable)',
+  'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and <kind>.json per analysis with the summary first, then the detail',
   '.aulve/': 'app cache; do not edit',
 };
 
@@ -350,6 +357,62 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
+    'aulve_probe',
+    {
+      title: 'Probe media',
+      description: 'Facts of one media: container, duration, frame rate (and whether it is variable), frame count, every stream (codec, size, pixel format, sample rate, channels), the first frame\'s timestamp (media time 0), and the analysis files probe.json / timeline.json.',
+      inputSchema: { media: z.string().optional().describe('Media id; defaults to the media open in the app') },
+      annotations: READ,
+    },
+    ({ media }) =>
+      run(async () => {
+        const p = requireProject();
+        return b.probe(p, requireMedia(p, media));
+      }),
+  );
+
+  server.registerTool(
+    'aulve_task_status',
+    {
+      title: 'Task status',
+      description: [
+        'A background analysis task: state (queued, running, done, failed, cancelled), progress in percent, and when done the summary and result file.',
+        `wait_seconds (up to ${MAX_WAIT_SECONDS}) keeps the call open until the task finishes.`,
+        'Without task_id: every task of the open project, oldest first.',
+      ].join(' '),
+      inputSchema: {
+        task_id: z.string().optional().describe('Task id, e.g. t-1a2b3c4d'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(0).describe('Wait this long for the task to finish'),
+      },
+      annotations: READ,
+    },
+    ({ task_id, wait_seconds }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        if (!task_id) return { tasks: b.tasks.list(p.dir).map(taskView) };
+        const t = b.tasks.get(task_id);
+        if (t.meta.project !== p.dir) throw new AulveError('E_TASK_NOT_FOUND', `Task "${task_id}" belongs to another project`, 'Tasks of a project that is no longer open were cancelled.');
+        return taskView(await b.tasks.wait(task_id, wait_seconds * 1000, extra.signal));
+      }),
+  );
+
+  server.registerTool(
+    'aulve_cancel_task',
+    {
+      title: 'Cancel task',
+      description: 'Stop a queued or running analysis task. Work it had done is kept where the analysis supports that, so starting it again continues from there.',
+      inputSchema: { task_id: z.string().describe('Task id, e.g. t-1a2b3c4d') },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ task_id }) =>
+      run(async () => {
+        const p = requireProject();
+        if (b.tasks.get(task_id).meta.project !== p.dir) throw new AulveError('E_TASK_NOT_FOUND', `Task "${task_id}" belongs to another project`);
+        return taskView(await b.tasks.cancel(task_id));
+      }),
+  );
+
+  server.registerTool(
     'aulve_list_briefs',
     {
       title: 'List briefs',
@@ -494,6 +557,33 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
 
 /** Below the 60 s default request timeout of the MCP SDK clients. */
 export const MAX_WAIT_SECONDS = 50;
+
+/** A task as the agent sees it, with what to do next. */
+export function taskView(t: AnalysisTask) {
+  const next =
+    t.state === 'done'
+      ? 'The summary is above; read result.file for the detail.'
+      : t.state === 'failed'
+        ? (t.error?.hint ?? 'See the error; the person can check the engine log in Aulve.')
+        : t.state === 'cancelled'
+          ? 'It was cancelled (by you or the person). Starting it again continues from where it stopped when the analysis supports that.'
+          : `Still ${t.state}. Call aulve_task_status with this task_id and wait_seconds (up to ${MAX_WAIT_SECONDS}) to wait for it.`;
+  return {
+    task_id: t.taskId,
+    kind: t.kind,
+    title: t.title,
+    media: t.meta.media ?? null,
+    started_by: t.meta.source ?? null,
+    params: t.params,
+    state: t.state,
+    progress: t.progress.fraction === null ? null : Math.round(t.progress.fraction * 1000) / 10,
+    progress_message: t.progress.message,
+    from_cache: t.cached,
+    ...(t.result && { result: t.result }),
+    ...(t.error && { error: t.error }),
+    next,
+  };
+}
 const FEEDBACK_POLL_MS = 400;
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

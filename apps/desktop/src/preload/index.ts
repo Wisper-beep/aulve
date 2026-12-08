@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { type AulveApi, type EngineState, type FetchProgress, IPC, type LogLine, type McpState, type OpenProject } from '../shared/api.js';
+import { type AnalysisTask, type AulveApi, type EngineState, type FetchProgress, IPC, type LogLine, type McpState, type OpenProject } from '../shared/api.js';
 
 const api: AulveApi = {
   app: {
@@ -35,6 +35,16 @@ const api: AulveApi = {
       const handler = (_e: Electron.IpcRendererEvent, p: FetchProgress) => listener(p);
       ipcRenderer.on(IPC.mediaFetchProgressEvent, handler);
       return () => ipcRenderer.removeListener(IPC.mediaFetchProgressEvent, handler);
+    },
+  },
+  analysis: {
+    list: () => ipcRenderer.invoke(IPC.analysisList),
+    start: (request) => ipcRenderer.invoke(IPC.analysisStart, request),
+    cancel: (taskId) => ipcRenderer.invoke(IPC.analysisCancel, taskId),
+    onTask: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, task: AnalysisTask) => listener(task);
+      ipcRenderer.on(IPC.analysisTaskEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.analysisTaskEvent, handler);
     },
   },
   engine: {
