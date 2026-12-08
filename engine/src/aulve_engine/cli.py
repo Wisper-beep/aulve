@@ -69,8 +69,15 @@ def main(argv: list[str] | None = None) -> int:
     analyze = sub.add_parser("analyze", help="probe a media file and build its frame timeline")
     analyze.add_argument("path")
     analyze.add_argument("--out", required=True, help="analysis folder (results go to <out>/<fingerprint>/)")
-    synth_cmd = sub.add_parser("synth", help="write the standard synthetic test clips (VP9/Opus WebM)")
+    synth_cmd = sub.add_parser("synth", help="write synthetic test clips with truth files (VP9/Opus WebM)")
     synth_cmd.add_argument("folder")
+    synth_cmd.add_argument(
+        "--set",
+        choices=["standard", "analysis"],
+        default="standard",
+        help="standard: the M1 clips the app tests use; analysis: the M2 set the analyses are measured against",
+    )
+    synth_cmd.add_argument("--only", nargs="+", metavar="NAME", help="with --set analysis: just these clips")
     fetch = sub.add_parser("fetch", help="download a video from a web page link (prints JSON lines)")
     fetch.add_argument("url")
     fetch.add_argument("--out", required=True, help="folder for the download")
@@ -107,9 +114,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fetch":
         return _fetch(args)
     if args.command == "synth":
-        from .synth import make_standard_clips
+        from . import synth
 
-        _print_json(make_standard_clips(args.folder))
+        if args.set == "analysis":
+            known = synth.analysis_clips()
+            unknown = [n for n in args.only or [] if n not in known]
+            if unknown:
+                parser.error(f"unknown clip {unknown[0]}; the set has: {', '.join(known)}")
+            truths = synth.make_analysis_clips(args.folder, args.only)
+            _print_json({name: {"frames": t["frames"], "truth": f"{name}.truth.json"} for name, t in truths.items()})
+        else:
+            _print_json(synth.make_standard_clips(args.folder))
         return 0
     parser.error(f"unknown command {args.command}")
     return 2
