@@ -97,6 +97,7 @@ describe('MCP tools', () => {
       'aulve_add_annotation',
       'aulve_audio',
       'aulve_cancel_task',
+      'aulve_compare',
       'aulve_frames',
       'aulve_get_active_brief',
       'aulve_get_brief',
@@ -458,6 +459,56 @@ describe('MCP tools', () => {
     expect(params()).toMatchObject({ pick: 'at', frames: [0, 10, 20, 60] });
     // A range is not a frame.
     expect(await callError('aulve_frames', { at: ['01s00f..02s00f'] })).toMatch(/^E_BAD_ADDRESS/);
+  });
+
+  it('compares with a replica: resolves the replica, the range and its start, and returns the rows and pictures', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    const saved = timelines.m2!;
+    timelines.m2 = { kind: 'cfr', fps: [60, 1], frameCount: 180 };
+    // The replica has no fingerprint yet: refused with the reason.
+    expect(await callError('aulve_compare', { other: 'm2' })).toMatch(/^E_MEDIA_NOT_PROBED/);
+    project = { ...project!, manifest: { ...project!.manifest, media: project!.manifest.media.map((m) => ({ ...m, fingerprint: `fp-${m.id}` })) } };
+    const file = join(base, 'compare-x.json');
+    await writeFile(join(base, 'x.compare1.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await writeFile(
+      file,
+      JSON.stringify({
+        range: { at: '01s00f..01s29f' },
+        segments: [{ start: 40, end: 44, at: 'm1@01s10f..m1@01s14f', otherAt: 'm2@00s20f..m2@00s28f', ssimMin: 0.71, areaMax: 0.08 }],
+        regions: [{ box: [10, 20, 30, 40], share: 0.9 }],
+        rows: [{ frame: 40, at: '01s10f', otherFrame: 20, otherAt: '00s20f', ssim: 0.71, reason: 'worst', image: 'compare1' }],
+        images: [{ name: 'compare1', file: 'x.compare1.jpg', width: 976, height: 216, tokens: 281 }],
+        about: 'original and replica',
+      }),
+    );
+    engine.beforeStartAnswer = (task: { taskId: string }) =>
+      setTimeout(
+        () =>
+          engine.emit(task.taskId, {
+            state: 'done',
+            finishedAt: Date.now(),
+            progress: { fraction: 1, message: null },
+            result: { summary: { compared: 30, differing: 5, unmatched: 0 }, file, files: { compare1: join(base, 'x.compare1.jpg') } },
+          }),
+        20,
+      );
+    const r = (await client.callTool({ name: 'aulve_compare', arguments: { other: 'm2', range: '01s00f..01s29f', other_start: '00s00f', wait_seconds: 5 } })) as {
+      content: Array<{ type: string; text?: string }>;
+    };
+    expect(r.content.map((c) => c.type)).toEqual(['text', 'image']);
+    const answer = JSON.parse(r.content[0]!.text!) as Record<string, unknown>;
+    expect(answer).toMatchObject({ kind: 'compare', state: 'done', range: 'm1@01s00f..01s29f' });
+    expect(answer.segments).toEqual([{ at: 'm1@01s10f..m1@01s14f', other_at: 'm2@00s20f..m2@00s28f', ssim_min: 0.71, area_max: 0.08 }]);
+    expect(answer.rows).toEqual([{ at: 'm1@01s10f', other_at: 'm2@00s20f', ssim: 0.71, reason: 'worst', image: 'compare1' }]);
+    expect(answer.next).toContain('1 stretch(es) differ');
+    expect(JSON.stringify(answer)).not.toContain('b.webm'); // the replica's file path stays out of the answer
+    // The engine got the replica's file, fingerprint and cache folder; the replica starts 1 s earlier.
+    const sent = engine.calls.filter((c) => c.method === 'task.start').at(-1)!.params as { params: Record<string, unknown> };
+    expect(sent.params).toMatchObject({ other: join(project!.dir, 'media', 'b.webm'), otherFp: 'fp-m2', otherLabel: 'm2@', start: 30, end: 59, offsetMs: -1000, label: 'm1@' });
+    expect(String(sent.params.otherDir)).toContain('m2');
+    expect(await callError('aulve_compare', { other: 'm1' })).toMatch(/^E_BAD_COMPARE/);
+    expect(await callError('aulve_compare', { other: 'm2', offset_ms: 5, other_start: '00s00f' })).toMatch(/^E_BAD_COMPARE/);
+    timelines.m2 = saved;
   });
 
   it('says when no project is open', async () => {

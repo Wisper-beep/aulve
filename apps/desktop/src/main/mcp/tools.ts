@@ -67,6 +67,7 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
   'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
   'aulve_sync_report measures how far each cut, flash and jump is from its sound (and its nearest beat), and says whether one shift of the whole audio would fix it.',
+  'aulve_compare compares an original with its replica (matched by time): where and when they differ, with pictures side by side.',
   'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
 ].join(' ');
 
@@ -100,6 +101,13 @@ function span(tl: Timeline, start: number, end: number) {
 
 function textResult(value: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+}
+
+/** A JSON answer followed by images (JPEG files), for tools that return pictures. */
+async function withImages(answer: unknown, files: string[]): Promise<CallToolResult> {
+  const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify(answer, null, 2) }];
+  for (const file of files) content.push({ type: 'image', data: (await readFile(file)).toString('base64'), mimeType: 'image/jpeg' });
+  return { content };
 }
 
 function errorResult(e: unknown): CallToolResult {
@@ -656,14 +664,83 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
             ? 'The pictures follow, in the order of images. Frame addresses in them are the ones listed here.'
             : 'The pictures are at images[].file.',
         };
-        const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify(answer, null, 2) }];
-        if (include_images) {
-          for (const i of detail.images) {
-            const data = await readFile(t.result.files[i.name]!);
-            content.push({ type: 'image', data: data.toString('base64'), mimeType: 'image/jpeg' });
-          }
+        return await withImages(answer, include_images ? detail.images.map((i) => t.result!.files[i.name]!) : []);
+      } catch (e) {
+        return errorResult(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'aulve_compare',
+    {
+      title: 'Compare with a replica',
+      description: [
+        'Compare an original (media) with its replica (other): frames are matched by time (replica time = original time + offset_ms, so different frame rates line up), and each pair gets SSIM (1: identical) and the share of the picture that differs.',
+        'A frame differs when SSIM is below threshold (0.9) or at least 0.5% of the picture differs. Returns the stretches that differ (worst first, with the frame addresses of both), the regions that differ (boxes in the original\'s pixels), and pictures: rows of original | replica | difference at the worst moments and evenly between them.',
+        'These are measurements, not a verdict: whether a difference matters depends on the brief (keep annotations must not change; elsewhere a difference may be intended).',
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('The original\'s media id; defaults to the media open in the app'),
+        other: z.string().describe('The replica\'s media id (import it first with aulve_import_media)'),
+        range: z.string().optional().describe('Frame range of the original to compare, e.g. "02s..04s" or "@shot2"; defaults to all of it'),
+        offset_ms: z.number().optional().describe('Replica time minus original time, in ms (default 0: both start together)'),
+        other_start: z.string().optional().describe('Instead of offset_ms: the replica frame that matches the start of range (or the original\'s first frame), e.g. "00s00f"'),
+        count: z.number().int().min(1).max(12).default(6).describe('Rows of pictures'),
+        threshold: z.number().gt(0).max(1).default(0.9).describe('SSIM below this makes a frame differ'),
+        include_images: z.boolean().default(true),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ media, other, range, offset_ms, other_start, count, threshold, include_images, wait_seconds }, extra) => {
+      try {
+        const p = requireProject();
+        const id = requireMedia(p, media);
+        const otherId = requireMedia(p, other);
+        if (otherId === id) throw new AulveError('E_BAD_COMPARE', 'media and other are the same media', 'Pass the replica\'s media id as other.');
+        const params: Record<string, unknown> = { other: otherId, count, threshold, label: `${id}@` };
+        const tl = await timelineOf(p, id);
+        let startSeconds = 0;
+        if (range) {
+          const markers = await b.markers(p, id);
+          const ctx = markers ? { timeline: tl, markers } : { timeline: tl };
+          const r = resolveAddress(range, { media: ctx, mediaById: { [id]: ctx } });
+          params.start = r.start;
+          params.end = r.end;
+          startSeconds = frameSeconds(tl, r.start);
         }
-        return { content };
+        if (other_start !== undefined) {
+          if (offset_ms !== undefined) throw new AulveError('E_BAD_COMPARE', 'Give offset_ms or other_start, not both');
+          const otl = await timelineOf(p, otherId);
+          const markers = await b.markers(p, otherId);
+          const ctx = markers ? { timeline: otl, markers } : { timeline: otl };
+          const r = resolveAddress(other_start, { media: ctx, mediaById: { [otherId]: ctx } });
+          params.offsetMs = Math.round((frameSeconds(otl, r.start) - startSeconds) * 1e6) / 1e3;
+        } else if (offset_ms !== undefined) params.offsetMs = offset_ms;
+        const started = await b.tasks.start(p, { media: id, kind: 'compare', params }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const { params: _resolved, ...taskInfo } = taskView(t); // the resolved params carry file paths
+        if (t.state !== 'done' || !t.result) return textResult({ ...taskInfo, params });
+        const detail = JSON.parse(await readFile(t.result.file, 'utf8')) as CompareDetail;
+        const s = t.result.summary as { differing?: number; unmatched?: number; shapeMismatch?: boolean; worst?: string; worstOther?: string; ssimMin?: number };
+        const notes: string[] = [];
+        if (!s.differing) notes.push('No compared frame differs: the replica matches the original here (by these measures).');
+        else notes.push(`${detail.segments.length} stretch(es) differ; the most different is listed first. Look at the pictures and regions, then decide with the brief whether the difference is intended.`);
+        if (s.unmatched) notes.push(`${s.unmatched} compared frame(s) of the original have no replica frame at that time: check offset_ms or other_start, or the range.`);
+        if (s.shapeMismatch) notes.push('The two have different shapes; the replica was scaled to the original\'s size.');
+        const answer = {
+          ...taskInfo,
+          params,
+          range: `${id}@${detail.range.at}`,
+          segments: detail.segments.map((g) => ({ at: g.at, other_at: g.otherAt, ssim_min: g.ssimMin, area_max: g.areaMax })),
+          regions: detail.regions,
+          rows: detail.rows.map((r) => ({ at: `${id}@${r.at}`, other_at: `${otherId}@${r.otherAt}`, ssim: r.ssim, reason: r.reason, image: r.image })),
+          images: detail.images.map((i) => ({ name: i.name, file: t.result!.files[i.name], width: i.width, height: i.height, tokens: i.tokens })),
+          about: detail.about,
+          next: notes.join(' '),
+        };
+        return await withImages(answer, include_images ? detail.images.map((i) => t.result!.files[i.name]!) : []);
       } catch (e) {
         return errorResult(e);
       }
@@ -821,6 +898,16 @@ const MAX_LISTED_MARKERS = 80;
 const MAX_LISTED_EVENTS = 40;
 /** Frames aulve_frames lists (a diff covers up to 600). */
 const MAX_LISTED_FRAMES = 60;
+
+/** The parts of a compare result (engine/src/aulve_engine/analyses/compare.py) aulve_compare answers with. */
+interface CompareDetail {
+  range: { at: string };
+  segments: Array<{ at: string; otherAt: string; ssimMin: number; areaMax: number }>;
+  regions: unknown[];
+  rows: Array<{ at: string; otherAt: string; ssim: number; reason: string; image: string }>;
+  images: Array<{ name: string; width: number; height: number; tokens: number }>;
+  about: string;
+}
 
 /** The parts of a frames result (engine/src/aulve_engine/analyses/frames.py) aulve_frames answers with. */
 interface FramesDetail {

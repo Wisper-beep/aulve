@@ -90,4 +90,28 @@ describe.skipIf(!canRunE2e)('frames e2e (needs uv and a build)', () => {
     await page.getByTestId('frames-close').click();
     await page.keyboard.press('Escape');
   });
+
+  it('compares the selected media with a replica from the media list, and for the agent', async () => {
+    await h.selectMedia('m1');
+    await page.getByTestId('media-item-m2').click({ button: 'right' });
+    await page.getByTestId('media-compare-m2').click();
+    await waitFor('compare viewer open', () => viewer().getAttribute('data-images'), (n) => n === '2', 120_000); // 6 rows, 4 per image
+    const text = (await viewer().textContent()) ?? '';
+    expect(text).toContain('m1');
+    expect(text).toContain('m2');
+    await page.screenshot({ path: join(outDir, 'compare-viewer.png') });
+    await page.getByTestId('frames-close').click();
+    await waitFor('viewer closed', () => viewer().count(), (n) => n === 0);
+
+    // The agent: motion-30 (3 s) against scan-30 (8 s) as the replica.
+    const content = await callRaw('aulve_compare', { media: 'm2', other: 'm1', count: 2, wait_seconds: 50 });
+    expect(content.map((c) => c.type)).toEqual(['text', 'image']);
+    writeFileSync(join(outDir, 'compare-agent.jpg'), Buffer.from(content[1]!.data!, 'base64'));
+    const answer = JSON.parse(content[0]!.text!) as { state: string; result: { summary: { compared: number; unmatched: number } }; rows: Array<{ at: string; other_at: string; ssim: number }> };
+    expect(answer.state).toBe('done');
+    expect(answer.result.summary).toMatchObject({ compared: 90, unmatched: 0 });
+    expect(answer.rows).toHaveLength(2);
+    expect(answer.rows[0]!.at).toMatch(/^m2@/);
+    expect(answer.rows[0]!.other_at).toMatch(/^m1@/);
+  });
 });

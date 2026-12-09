@@ -36,19 +36,36 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
     };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` covers the task and its files
 
-  const s = (task?.result?.summary ?? {}) as { view?: string; frames?: number; images?: number; tokens?: number; dropped?: number; range?: string };
+  const s = (task?.result?.summary ?? {}) as {
+    view?: string;
+    frames?: number;
+    images?: number;
+    tokens?: number;
+    dropped?: number;
+    range?: string;
+    compared?: number;
+    ssimMean?: number;
+    ssimMin?: number;
+    segments?: number;
+    unmatched?: number;
+  };
   const media = task?.meta.media;
+  const isCompare = task?.kind === 'compare';
+  const other = typeof task?.params.otherLabel === 'string' ? task.params.otherLabel.replace(/@$/, '') : '';
   return (
     <Dialog open={task !== null} onOpenChange={(_e, d) => !d.open && onClose()}>
       <DialogSurface className={styles.surface} data-testid="frames-viewer" data-images={images?.filter((i) => i.url).length ?? 0}>
         <DialogBody>
           <DialogTitle>
-            {t(`frames.view.${s.view ?? 'sheet'}` as MessageKey)}
-            {media && s.range ? ` · ${media}@${s.range}` : ''}
+            {isCompare ? t('frames.compareTitle', { original: media ?? '', replica: other }) : t(`frames.view.${s.view ?? 'sheet'}` as MessageKey)}
+            {!isCompare && media && s.range ? ` · ${media}@${s.range}` : ''}
           </DialogTitle>
           <DialogContent className={styles.content}>
             <Caption1 className={styles.meta}>
-              {t('frames.info', { frames: String(s.frames ?? 0), images: String(s.images ?? 0), tokens: String(s.tokens ?? 0) })}
+              {isCompare
+                ? t('frames.compareInfo', { compared: String(s.compared ?? 0), mean: (s.ssimMean ?? 0).toFixed(3), min: (s.ssimMin ?? 0).toFixed(3), segments: String(s.segments ?? 0), tokens: String(s.tokens ?? 0) })
+                : t('frames.info', { frames: String(s.frames ?? 0), images: String(s.images ?? 0), tokens: String(s.tokens ?? 0) })}
+              {isCompare && s.unmatched ? ` · ${t('frames.unmatched', { n: String(s.unmatched) })}` : ''}
               {s.dropped ? ` · ${t('frames.dropped', { n: String(s.dropped) })}` : ''}
               {task?.meta.source === 'agent' && (
                 <>

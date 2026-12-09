@@ -242,14 +242,15 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     [activeId, t, setScanTask, setAudioTask, setSyncTask],
   );
 
-  // A contact sheet started from the timeline: the button waits for it, then the viewer opens.
+  // Pictures started here (a contact sheet from the timeline, a comparison from the media list): the
+  // viewer opens once the task is done.
   const [framesTask, setFramesTask] = useState<AnalysisTask | null>(null);
   const [framesShown, setFramesShown] = useState<AnalysisTask | null>(null);
   useEffect(() => setFramesTask(null), [activeId]);
-  const startFrames = useCallback(
-    async (range: { start: number; end: number } | null) => {
+  const startPictures = useCallback(
+    async (kind: 'frames' | 'compare', params: Record<string, unknown>) => {
       if (!activeId) return;
-      const r = await api.analysis.start({ media: activeId, kind: 'frames', params: { label: `${activeId}@`, ...(range && { start: range.start, end: range.end }) } });
+      const r = await api.analysis.start({ media: activeId, kind, params: { label: `${activeId}@`, ...params } });
       if (!r.ok) return setNotice(errorNotice(t, r.error));
       if (r.value.state === 'done') setFramesShown(r.value);
       else if (r.value.state === 'failed' && r.value.error) setNotice(errorNotice(t, r.value.error));
@@ -782,7 +783,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             <div className={styles.panel} style={{ width: panelWidth }}>
               {panel === 'media' ? (
                 <>
-                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} />
+                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
                   {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
                 </>
               ) : (
@@ -894,8 +895,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     syncShown={syncShown}
                     onSync={active.summary?.hasAudio && active.summary.hasVideo ? () => void startAnalysis('sync') : undefined}
                     onToggleSync={() => setSyncShown((v) => !v)}
-                    framesTask={framesTask}
-                    onFrames={active.summary?.hasVideo ? (range) => void startFrames(range) : undefined}
+                    framesTask={framesTask?.kind === 'frames' ? framesTask : null}
+                    onFrames={active.summary?.hasVideo ? (range) => void startPictures('frames', range ? { start: range.start, end: range.end } : {}) : undefined}
                   />
                 ) : (
                   <section className={styles.pane}>

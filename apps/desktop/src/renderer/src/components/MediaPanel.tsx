@@ -13,7 +13,7 @@ import {
   tokens,
   type MenuButtonProps,
 } from '@fluentui/react-components';
-import { ArrowImport20Regular, Link20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular } from '@fluentui/react-icons';
+import { ArrowImport20Regular, Link20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular, SplitVertical20Regular } from '@fluentui/react-icons';
 import { type DragEvent, useState } from 'react';
 import type { ImportMode, MediaItem } from '../../../shared/api';
 import { useI18n } from '../i18n';
@@ -57,9 +57,13 @@ export interface MediaPanelProps {
   /** Opens the download-from-link dialog. */
   onImportUrl: () => void;
   onDropFiles: (paths: string[]) => void;
+  /** Compare the active media (the original) with this one (the replica); offered on right click. */
+  onCompare?: (replicaId: string) => void;
 }
 
-export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, onDropFiles }: MediaPanelProps) {
+export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, onDropFiles, onCompare }: MediaPanelProps) {
+  const active = items.find((m) => m.ref.id === activeId);
+  const canCompare = (m: MediaItem) => onCompare && active && m.ref.id !== active.ref.id && active.summary?.hasVideo && m.summary?.hasVideo;
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -118,8 +122,9 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, o
           </div>
         )}
         {items.map((m) => (
+          <Menu key={m.ref.id} openOnContext>
+            <MenuTrigger disableButtonEnhancement>
           <button
-            key={m.ref.id}
             type="button"
             className={mergeClasses(styles.item, m.ref.id === activeId && styles.selected)}
             onClick={() => onSelect(m.ref.id)}
@@ -144,6 +149,23 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, o
               )}
             </span>
           </button>
+            </MenuTrigger>
+            {canCompare(m) ? (
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem icon={<SplitVertical20Regular />} onClick={() => onCompare!(m.ref.id)} data-testid={`media-compare-${m.ref.id}`}>
+                    {t('media.compareWith', { original: active!.ref.id, replica: m.ref.id })}
+                  </MenuItem>
+                </MenuList>
+              </MenuPopover>
+            ) : (
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem disabled>{t(active && active.ref.id === m.ref.id ? 'media.compareHintActive' : 'media.compareHint')}</MenuItem>
+                </MenuList>
+              </MenuPopover>
+            )}
+          </Menu>
         ))}
       </div>
     </>

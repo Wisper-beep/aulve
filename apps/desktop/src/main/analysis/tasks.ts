@@ -44,13 +44,15 @@ export class AnalysisTasks {
   async start(project: OpenProject, request: AnalysisRequest, source: 'app' | 'agent'): Promise<AnalysisTask> {
     const ref = project.manifest.media.find((m) => m.id === request.media);
     if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `No media "${request.media}" in this project`, 'aulve_list_media lists the media ids.');
+    const params = { ...(request.params ?? {}) };
+    if (request.kind === 'compare') Object.assign(params, replicaParams(project, params.other));
     const snapshot = await this.engine.request<AnalysisTask>(
       'task.start',
       {
         kind: request.kind,
         path: absoluteMediaPath(project.dir, ref),
         outDir: analysisDir(project.dir, ref.id),
-        params: request.params ?? {},
+        params,
         meta: { project: project.dir, media: ref.id, source },
       },
       60_000,
@@ -126,4 +128,12 @@ export class AnalysisTasks {
       });
     }
   }
+}
+
+/** compare names its replica by media id; the engine gets its file, cache folder and content fingerprint. */
+function replicaParams(project: OpenProject, other: unknown): Record<string, string> {
+  const ref = typeof other === 'string' ? project.manifest.media.find((m) => m.id === other) : undefined;
+  if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `compare needs other: the media id of the replica (got ${JSON.stringify(other ?? null)})`, 'aulve_list_media lists the media ids.');
+  if (!ref.fingerprint) throw new AulveError('E_MEDIA_NOT_PROBED', `Media "${ref.id}" has no fingerprint yet`, 'Open it in Aulve once so it is probed, then compare again.');
+  return { other: absoluteMediaPath(project.dir, ref), otherFp: ref.fingerprint, otherDir: analysisDir(project.dir, ref.id), otherLabel: `${ref.id}@` };
 }

@@ -147,7 +147,13 @@ def hamming(a: int, b: int) -> int:
 
 
 def grab(
-    ctx: TaskContext, path: Path, tl: dict[str, Any], wanted: list[int], size: tuple[int, int], share: float = 1.0
+    ctx: TaskContext,
+    path: Path,
+    tl: dict[str, Any],
+    wanted: list[int],
+    size: tuple[int, int],
+    share: float = 1.0,
+    base: float = 0.0,
 ) -> dict[int, np.ndarray]:
     """RGB frames at ``size`` (w, h) for the wanted frame numbers: one seek per run of nearby frames."""
     import av
@@ -180,7 +186,7 @@ def grab(
                         continue
                     if i in want and i not in out:
                         out[i] = frame.to_ndarray(width=w, height=h, format="rgb24")
-                        ctx.progress(share * len(out) / total, f"frame {len(out)}/{total}")
+                        ctx.progress(base + share * len(out) / total, f"frame {len(out)}/{total}")
                     if i >= run[-1]:
                         break
     except av.FFmpegError as e:
@@ -197,13 +203,16 @@ def fit(src_w: int, src_h: int, max_w: int, max_h: int) -> tuple[int, int]:
     return max(1, int(src_w * scale)), max(1, int(src_h * scale))
 
 
-def sheet_layout(n: int, src_w: int, src_h: int, max_edge: int, max_tile_w: int | None = None) -> dict[str, int]:
+def sheet_layout(
+    n: int, src_w: int, src_h: int, max_edge: int, max_tile_w: int | None = None, fixed_cols: int | None = None
+) -> dict[str, int]:
     """Columns, rows and tile size for n tiles: the largest tiles within the edge and area limits.
 
-    Tiles are never wider than the source (or ``max_tile_w``): frames are not enlarged.
+    Tiles are never wider than the source (or ``max_tile_w``): frames are not enlarged. ``fixed_cols``
+    fixes the number of columns.
     """
     best: dict[str, int] | None = None
-    for cols in range(1, n + 1):
+    for cols in [fixed_cols] if fixed_cols else range(1, n + 1):
         rows = math.ceil(n / cols)
         if best is not None and rows * cols - n >= cols:
             continue  # an empty row

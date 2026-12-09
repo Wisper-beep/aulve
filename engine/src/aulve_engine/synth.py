@@ -248,6 +248,8 @@ class ClipSpec:
     texture_speed: int = 2
     #: Small frame digits in the corner (for clips where blocks move across the middle).
     small_digits: bool = False
+    #: Frame digits and position bar on shot backgrounds; off for clips compared with each other.
+    index_marks: bool = True
     seed: int = 0
 
     @property
@@ -345,7 +347,8 @@ class _Renderer:
             x1, y1 = round((x + bw) * w), round((y + bh) * h)
             img[max(0, y0) : max(0, y1), max(0, x0) : max(0, x1)] = block.color
         u8 = img.astype(np.uint8)
-        _draw_index(u8, i, self.spec.frames, self.spec.small_digits)
+        if self.spec.index_marks:
+            _draw_index(u8, i, self.spec.frames, self.spec.small_digits)
         return u8.astype(np.float32)
 
     def frame(self, i: int) -> np.ndarray:
