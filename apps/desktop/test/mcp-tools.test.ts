@@ -113,6 +113,7 @@ describe('MCP tools', () => {
       'aulve_scan',
       'aulve_sync_report',
       'aulve_task_status',
+      'aulve_track',
       'aulve_write_interpretation',
     ]);
     expect(tools.find((t) => t.name === 'aulve_list_media')?.annotations?.readOnlyHint).toBe(true);
@@ -509,6 +510,82 @@ describe('MCP tools', () => {
     expect(await callError('aulve_compare', { other: 'm1' })).toMatch(/^E_BAD_COMPARE/);
     expect(await callError('aulve_compare', { other: 'm2', offset_ms: 5, other_start: '00s00f' })).toMatch(/^E_BAD_COMPARE/);
     timelines.m2 = saved;
+  });
+
+  it('tracks a region annotation: its box and frames go to the engine, measured and fitted come back apart', async () => {
+    const region = await addAnnotation(project!, { media: 'm1', kind: 'region', at: '00s15f', geometry: { x: 0.1, y: 0.2, w: 0.3, h: 0.25 } }, opts);
+    const point = await addAnnotation(project!, { media: 'm1', kind: 'point', at: '1s', geometry: { x: 0.5, y: 0.5 } }, opts);
+    const file = join(base, 'track-x.json');
+    const rows = [15, 16].map((frame) => ({ frame, at: `00s${frame}f`, ms: frame * 33.3, x: 32, y: 36, w: 96, h: 45, cx: 80, cy: 58.5, score: 0.99, inside: 1, state: 'ok' }));
+    await writeFile(join(base, 'x.path.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await writeFile(join(base, 'x.curves.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await writeFile(
+      file,
+      JSON.stringify({
+        range: { start: 15, end: 89, at: '00s15f..02s29f' },
+        picture: { width: 320, height: 180 },
+        measured: { frames: rows, lost: { frame: 17, at: '00s17f' }, about: 'measured' },
+        fitted: {
+          properties: {
+            x: [
+              {
+                at: '00s15f..00s16f',
+                status: 'fitted',
+                from: 80,
+                to: 200,
+                suggested: 'ease-out',
+                quality: 'good',
+                candidates: [
+                  { type: 'ease-out', css: 'ease-out', startMs: 500, durationMs: 1500, rms: 0.3, max: 0.6 },
+                  { type: 'spring', spring: { stiffness: 6, damping: 4, mass: 1 }, startMs: 480, rms: 1.2, max: 3 },
+                ],
+              },
+            ],
+            y: [],
+            width: [],
+            height: [],
+          },
+          about: 'fitted models',
+        },
+        images: [
+          { name: 'path', file: 'x.path.jpg', width: 640, height: 388, tokens: 331 },
+          { name: 'curves', file: 'x.curves.jpg', width: 1200, height: 360, tokens: 576 },
+        ],
+      }),
+    );
+    engine.beforeStartAnswer = (task: { taskId: string }) =>
+      setTimeout(
+        () =>
+          engine.emit(task.taskId, {
+            state: 'done',
+            finishedAt: Date.now(),
+            progress: { fraction: 1, message: null },
+            result: { summary: { tracked: 2 }, file, files: { path: join(base, 'x.path.jpg'), curves: join(base, 'x.curves.jpg') } },
+          }),
+        20,
+      );
+    const r = (await client.callTool({ name: 'aulve_track', arguments: { annotation: region.id, wait_seconds: 5 } })) as { content: Array<{ type: string; text?: string }> };
+    expect(r.content.map((c) => c.type)).toEqual(['text', 'image', 'image']);
+    const answer = JSON.parse(r.content[0]!.text!) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(answer).toMatchObject({ kind: 'track', state: 'done', range: 'm1@00s15f..02s29f' });
+    expect(answer.measured).toMatchObject({ tracked: 2, lost: 'm1@00s17f', first: { at: 'm1@00s15f', box_px: [32, 36, 96, 45] } });
+    expect(answer.moves).toEqual([
+      expect.objectContaining({ property: 'x', at: 'm1@00s15f..00s16f', status: 'fitted', suggested: 'ease-out', from: 80, to: 200 }),
+    ]);
+    expect(answer.moves[0].candidates[0]).toEqual({ type: 'ease-out', css: 'ease-out', start_ms: 500, duration_ms: 1500, rms_px: 0.3, max_px: 0.6 });
+    expect(answer.about).toEqual({ measured: 'measured', fitted: 'fitted models' });
+    expect(answer.next).toContain('lost at m1@00s17f');
+    // The region's box, from its frame to the end of the media (a single-frame annotation).
+    const sent = engine.calls.filter((c) => c.method === 'task.start').at(-1)!.params as { kind: string; params: Record<string, unknown> };
+    expect(sent.kind).toBe('track');
+    expect(sent.params).toMatchObject({ box: [0.1, 0.2, 0.3, 0.25], start: 15, end: 89, fit: true, label: 'm1@' });
+    // A box and a range instead.
+    await client.callTool({ name: 'aulve_track', arguments: { media: 'm1', box: { x: 0.2, y: 0.2, w: 0.1, h: 0.1 }, range: '01s..02s', fit: false, wait_seconds: 0 } });
+    const sent2 = engine.calls.filter((c) => c.method === 'task.start').at(-1)!.params as { params: Record<string, unknown> };
+    expect(sent2.params).toMatchObject({ box: [0.2, 0.2, 0.1, 0.1], start: 30, end: 60, fit: false });
+    expect(await callError('aulve_track', { annotation: point.id })).toMatch(/^E_BAD_TRACK/);
+    expect(await callError('aulve_track', { media: 'm1' })).toMatch(/^E_BAD_TRACK/);
+    expect(await callError('aulve_track', { annotation: 'a-9999' })).toMatch(/^E_UNKNOWN_ANNOTATION/);
   });
 
   it('says when no project is open', async () => {

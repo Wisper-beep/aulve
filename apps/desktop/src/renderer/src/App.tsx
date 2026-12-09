@@ -106,6 +106,8 @@ import { darkTheme, lightTheme } from './theme';
 import { useAnalysis } from './useAnalysis';
 
 const api = window.aulve;
+/** The engine's track follows at most this many frames (analyses/track.py MAX_FRAMES). */
+const MAX_TRACK_FRAMES = 1800;
 
 type Notice = { intent: 'error' | 'success' | 'warning'; title: string; body?: string; code?: string; action?: { label: string; run: () => void } };
 
@@ -248,7 +250,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [framesShown, setFramesShown] = useState<AnalysisTask | null>(null);
   useEffect(() => setFramesTask(null), [activeId]);
   const startPictures = useCallback(
-    async (kind: 'frames' | 'compare', params: Record<string, unknown>) => {
+    async (kind: 'frames' | 'compare' | 'track', params: Record<string, unknown>) => {
       if (!activeId) return;
       const r = await api.analysis.start({ media: activeId, kind, params: { label: `${activeId}@`, ...params } });
       if (!r.ok) return setNotice(errorNotice(t, r.error));
@@ -961,6 +963,16 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     onPatch={(id, patch) => void patchAnnotation(id, patch)}
                     onRetime={retime}
                     onDelete={(id) => void deleteAnnotation(id)}
+                    onTrack={
+                      active.summary?.hasVideo && !framesTask
+                        ? (item) => {
+                            const g = item.a.geometry!;
+                            const last = (active.summary?.frameCount ?? item.end + 1) - 1;
+                            const end = item.end > item.start ? item.end : Math.min(last, item.start + MAX_TRACK_FRAMES - 1);
+                            void startPictures('track', { box: [g.x, g.y, g.w, g.h], start: item.start, end: Math.min(end, item.start + MAX_TRACK_FRAMES - 1) });
+                          }
+                        : undefined
+                    }
                   />
                 ) : null
               }

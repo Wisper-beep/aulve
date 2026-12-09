@@ -114,4 +114,45 @@ describe.skipIf(!canRunE2e)('frames e2e (needs uv and a build)', () => {
     expect(answer.rows[0]!.at).toMatch(/^m2@/);
     expect(answer.rows[0]!.other_at).toMatch(/^m1@/);
   });
+
+  it('tracks a region annotation from its panel and for the agent, with the fitted easing', async () => {
+    // The spring block of motion-30 (frame 0), as a region annotation.
+    const added = JSON.parse((await callRaw('aulve_add_annotation', { media: 'm2', kind: 'region', at: '00s00f', geometry: { x: 0.03, y: 0.66, w: 0.1, h: 0.1 }, text: '弹一下' }))[0]!.text!) as {
+      annotation: { id: string };
+    };
+    const id = added.annotation.id;
+    await h.selectMedia('m2');
+    await page.getByTestId(`ann-row-${id}`).click();
+    await page.getByTestId('ann-track').click();
+    await waitFor('track viewer open', () => viewer().getAttribute('data-images'), (n) => n === '2', 120_000);
+    const fits = (await page.getByTestId('track-fits').innerText()) ?? '';
+    expect(fits).toContain('spring');
+    // The path comes first, then the curves.
+    const names = await viewer().locator('img').evaluateAll((els) => els.map((e) => e.getAttribute('alt')));
+    expect(names).toEqual(['path', 'curves']);
+    await page.screenshot({ path: join(outDir, 'track-viewer.png') });
+    await page.getByTestId('frames-close').click();
+    await waitFor('viewer closed', () => viewer().count(), (n) => n === 0);
+
+    // The agent asks for the same region: the cached result, measured and fitted apart.
+    const content = await callRaw('aulve_track', { annotation: id, wait_seconds: 50 });
+    expect(content.map((c) => c.type)).toEqual(['text', 'image', 'image']);
+    writeFileSync(join(outDir, 'track-curves.jpg'), Buffer.from(content[2]!.data!, 'base64'));
+    const answer = JSON.parse(content[0]!.text!) as {
+      state: string;
+      from_cache: boolean;
+      measured: { tracked: number; lost: string | null };
+      moves: Array<{ property: string; suggested?: string; candidates?: Array<{ type: string; spring?: { stiffness: number; damping: number } }> }>;
+      about: { fitted: string };
+    };
+    expect(answer.state).toBe('done');
+    expect(answer.from_cache).toBe(true);
+    expect(answer.measured).toMatchObject({ tracked: 90, lost: null });
+    const x = answer.moves.find((m) => m.property === 'x')!;
+    expect(x.suggested).toBe('spring');
+    const spring = x.candidates!.find((c) => c.type === 'spring')!.spring!;
+    expect(Math.abs(spring.stiffness - 170)).toBeLessThan(10);
+    expect(Math.abs(spring.damping - 12)).toBeLessThan(1);
+    expect(answer.about.fitted).toContain("not the animation's real parameters");
+  });
 });

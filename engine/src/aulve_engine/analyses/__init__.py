@@ -9,6 +9,7 @@ from . import compare as compare  # noqa: F401 - registers compare
 from . import frames as frames  # noqa: F401 - registers frames
 from . import scan as scan  # noqa: F401 - registers scan
 from . import sync as sync  # noqa: F401 - registers sync
+from . import track as track  # noqa: F401 - registers track
 
 if os.environ.get("AULVE_ENGINE_DEBUG") == "1":
     from . import debug as debug  # noqa: F401 - registers debug.wait for tests

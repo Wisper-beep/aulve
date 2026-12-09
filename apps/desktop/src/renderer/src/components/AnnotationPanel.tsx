@@ -3,7 +3,7 @@
  * editor for the selected one (note, focus tags, keep/change, time).
  */
 import { Badge, Button, Caption1, Subtitle2, Textarea, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowSync16Regular, CommentAdd16Regular, Delete16Regular, TextBulletListSquareEdit20Regular, Warning16Regular } from '@fluentui/react-icons';
+import { ArrowSync16Regular, ArrowTrendingLines20Regular, CommentAdd16Regular, Delete16Regular, TextBulletListSquareEdit20Regular, Warning16Regular } from '@fluentui/react-icons';
 import { type AnnotationMark, type AnnotationPatch, FOCUS_TAGS } from '@aulve/core';
 import { useEffect, useRef, useState } from 'react';
 import { MARK_COLORS, type ResolvedAnnotation, kindKey, markColor, shortId } from '../annotations';
@@ -66,9 +66,11 @@ export interface AnnotationPanelProps {
   onPatch: (id: string, patch: AnnotationPatch) => void;
   onRetime: (id: string) => void;
   onDelete: (id: string) => void;
+  /** Track a region annotation (its box, from its frame) and fit easings; offered for regions. */
+  onTrack?: (item: ResolvedAnnotation) => void;
 }
 
-export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteFocused, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete }: AnnotationPanelProps) {
+export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteFocused, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete, onTrack }: AnnotationPanelProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -116,7 +118,7 @@ export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteF
           ))}
         </div>
       )}
-      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} noteFocus={noteFocus} onNoteFocused={onNoteFocused} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} />}
+      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} noteFocus={noteFocus} onNoteFocused={onNoteFocused} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} onTrack={onTrack} />}
     </section>
   );
 }
@@ -129,6 +131,7 @@ function AnnotationEditor({
   onPatch,
   onRetime,
   onDelete,
+  onTrack,
 }: {
   mediaId: string;
   item: ResolvedAnnotation;
@@ -137,6 +140,7 @@ function AnnotationEditor({
   onPatch: (id: string, patch: AnnotationPatch) => void;
   onRetime: (id: string) => void;
   onDelete: (id: string) => void;
+  onTrack?: (item: ResolvedAnnotation) => void;
 }) {
   const styles = useStyles();
   const { t } = useI18n();
@@ -188,6 +192,11 @@ function AnnotationEditor({
         </Caption1>
         {a.created_by === 'agent' && <Badge size="small" appearance="tint">{t('ann.byAgent')}</Badge>}
         <span className={styles.grow} />
+        {onTrack && a.kind === 'region' && !item.error && (
+          <Tooltip content={t('ann.track')} relationship="label">
+            <Button size="small" appearance="subtle" icon={<ArrowTrendingLines20Regular />} onClick={() => onTrack(item)} data-testid="ann-track" />
+          </Tooltip>
+        )}
         <Tooltip content={t('ann.retime')} relationship="label">
           <Button size="small" appearance="subtle" icon={<ArrowSync16Regular />} onClick={() => onRetime(a.id)} data-testid="ann-retime" />
         </Tooltip>

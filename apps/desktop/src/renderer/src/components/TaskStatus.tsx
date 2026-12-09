@@ -120,7 +120,7 @@ function TaskItem({ task }: { task: AnalysisTask }) {
   const { t } = useI18n();
   const [cancelling, setCancelling] = useState(false);
   const [viewing, setViewing] = useState(false);
-  const pictures = (task.kind === 'frames' || task.kind === 'compare') && task.state === 'done' && task.result && Object.keys(task.result.files).length > 0;
+  const pictures = (task.kind === 'frames' || task.kind === 'compare' || task.kind === 'track') && task.state === 'done' && task.result && Object.keys(task.result.files).length > 0;
   const kindKey = `tasks.kind.${task.kind}`;
   const name = hasMessage(kindKey) ? t(kindKey) : task.title;
   const active = ACTIVE.has(task.state);

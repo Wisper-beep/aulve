@@ -67,6 +67,7 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
   'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
   'aulve_sync_report measures how far each cut, flash and jump is from its sound (and its nearest beat), and says whether one shift of the whole audio would fix it.',
+  'aulve_track follows a region you give (a box or a region annotation) and fits easing curves and springs to how it moves: measured values and fitted models, kept apart.',
   'aulve_compare compares an original with its replica (matched by time): where and when they differ, with pictures side by side.',
   'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
 ].join(' ');
@@ -748,6 +749,121 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
+    'aulve_track',
+    {
+      title: 'Track a region and fit easings',
+      description: [
+        'Follow one region through a range of frames and fit easing curves to how it moves. Give the region as a box on the first frame of the range (x, y, w, h: 0-1 of the picture, like annotations), or as the id of a region annotation (its box and its frames).',
+        'Measured, per frame: the box and centre in the picture\'s pixels, the timestamp, and a confidence (match score; low when much of the box is outside the picture; tracking stops where the region is lost: no recovery after occlusion). Fitted, per move of each property (centre x, centre y, width, height): linear, the CSS presets, a free cubic-bezier and a damped spring, with their errors in px and the simplest one about as good as the best suggested.',
+        'Fits are models, not the animation\'s real parameters: several curves can fit about equally well; choose with the pictures (the path, and each property over time) and the brief. Nothing is detected automatically: the box says what to follow.',
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the annotation\'s media, then to the media open in the app'),
+        annotation: z.string().optional().describe('Id of a region annotation (e.g. "a-0003"): track its box from its frame (over its range, or to the end of the media)'),
+        box: z
+          .object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), w: z.number().gt(0).max(1), h: z.number().gt(0).max(1) })
+          .optional()
+          .describe('The region on the first frame of range, 0-1 of the picture; draw it a little larger than the element so its edges are inside'),
+        range: z.string().optional().describe('Frames to track, e.g. "00s15f..02s00f" or "@shot2"; defaults to the annotation\'s frames, or all of the media'),
+        fit: z.boolean().default(true).describe('Fit easings to the moves'),
+        include_images: z.boolean().default(true),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ media, annotation, box, range, fit, include_images, wait_seconds }, extra) => {
+      try {
+        const p = requireProject();
+        let region = box;
+        let annotated: Annotation | undefined;
+        if (annotation !== undefined) {
+          annotated = (await listAnnotations(p)).find((a) => a.id === annotation);
+          if (!annotated) throw new AulveError('E_UNKNOWN_ANNOTATION', `No annotation "${annotation}"`, 'aulve_list_annotations lists them.');
+          const g = annotated.geometry;
+          if (annotated.kind !== 'region' || !g || g.x === undefined || g.y === undefined || g.w === undefined || g.h === undefined) {
+            throw new AulveError('E_BAD_TRACK', `Annotation ${annotation} is a ${annotated.kind}, not a region`, 'Track a region annotation, or pass box.');
+          }
+          if (box) throw new AulveError('E_BAD_TRACK', 'Give annotation or box, not both');
+          region = { x: g.x, y: g.y, w: g.w, h: g.h };
+        }
+        if (!region) throw new AulveError('E_BAD_TRACK', 'track needs a box or a region annotation', 'Pass box {x, y, w, h} (0-1 of the picture) on the first frame of range.');
+        const id = requireMedia(p, media ?? annotated?.media);
+        if (annotated && annotated.media !== id) throw new AulveError('E_BAD_TRACK', `Annotation ${annotated.id} is on ${annotated.media}, not ${id}`);
+        const tl = await timelineOf(p, id);
+        let start = 0;
+        let end = tl.count - 1;
+        if (range) {
+          const markers = await b.markers(p, id);
+          const ctx = markers ? { timeline: tl, markers } : { timeline: tl };
+          const r = resolveAddress(range, { media: ctx, mediaById: { [id]: ctx } });
+          [start, end] = [r.start, r.end];
+        } else if (annotated) {
+          const r = resolveAnnotationAt(annotated.at, annotated.media, tl);
+          [start, end] = r.end > r.start ? [r.start, r.end] : [r.start, Math.min(tl.count - 1, r.start + MAX_TRACK_FRAMES - 1)];
+        }
+        if (end - start + 1 > MAX_TRACK_FRAMES) end = start + MAX_TRACK_FRAMES - 1;
+        const params = { box: [region.x, region.y, region.w, region.h], start, end, fit, label: `${id}@` };
+        const started = await b.tasks.start(p, { media: id, kind: 'track', params }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const taskInfo = taskView(t);
+        if (t.state !== 'done' || !t.result) return textResult(taskInfo);
+        const detail = JSON.parse(await readFile(t.result.file, 'utf8')) as TrackDetail;
+        const rows = detail.measured.frames;
+        const first = rows[0]!;
+        const last = rows[rows.length - 1]!;
+        const low = rows.filter((r) => r.state === 'low').length;
+        const moves = Object.entries(detail.fitted.properties).flatMap(([property, list]) =>
+          list.map((m) => ({
+            property,
+            at: `${id}@${m.at}`,
+            status: m.status,
+            ...(m.from !== undefined && { from: m.from, to: m.to }),
+            ...(m.suggested && { suggested: m.suggested, quality: m.quality }),
+            ...(m.candidates && {
+              candidates: m.candidates.slice(0, 4).map((c) => ({
+                type: c.type,
+                ...(c.css && { css: c.css }),
+                ...(c.spring && { spring: c.spring }),
+                start_ms: c.startMs,
+                ...(c.durationMs !== undefined && { duration_ms: c.durationMs }),
+                rms_px: c.rms,
+                max_px: c.max,
+              })),
+            }),
+            ...(m.note && { note: m.note }),
+          })),
+        );
+        const notes: string[] = [];
+        if (detail.measured.lost) notes.push(`The region was lost at ${id}@${detail.measured.lost.at} (it left the picture, was covered or changed); tracking stopped there. Track again from after it with a new box if needed.`);
+        if (low) notes.push(`${low} frame(s) have low confidence (state "low"); moves through them are not fitted.`);
+        if (!moves.length) notes.push('The region does not move or resize in this range (beyond noise).');
+        else notes.push('Fits are models: compare the candidates with the curves picture and the brief; "suggested" is the simplest one about as good as the best, not the true value.');
+        const answer = {
+          ...taskInfo,
+          range: `${id}@${detail.range.at}`,
+          measured: {
+            frames: detail.range.end - detail.range.start + 1,
+            tracked: rows.length,
+            low,
+            lost: detail.measured.lost ? `${id}@${detail.measured.lost.at}` : null,
+            first: { at: `${id}@${first.at}`, box_px: [first.x, first.y, first.w, first.h] },
+            last: { at: `${id}@${last.at}`, box_px: [last.x, last.y, last.w, last.h] },
+            picture: detail.picture,
+            per_frame: `${t.result.file} (measured.frames: frame, at, ms, x, y, w, h, cx, cy, score, inside, state)`,
+          },
+          moves,
+          images: detail.images.map((i) => ({ name: i.name, file: t.result!.files[i.name], width: i.width, height: i.height, tokens: i.tokens })),
+          about: { measured: detail.measured.about, fitted: detail.fitted.about },
+          next: notes.join(' '),
+        };
+        return await withImages(answer, include_images ? detail.images.map((i) => t.result!.files[i.name]!) : []);
+      } catch (e) {
+        return errorResult(e);
+      }
+    },
+  );
+
+  server.registerTool(
     'aulve_list_briefs',
     {
       title: 'List briefs',
@@ -898,6 +1014,36 @@ const MAX_LISTED_MARKERS = 80;
 const MAX_LISTED_EVENTS = 40;
 /** Frames aulve_frames lists (a diff covers up to 600). */
 const MAX_LISTED_FRAMES = 60;
+/** The engine's track follows at most this many frames (analyses/track.py MAX_FRAMES). */
+const MAX_TRACK_FRAMES = 1800;
+
+/** The parts of a track result (engine/src/aulve_engine/analyses/track.py) aulve_track answers with. */
+interface TrackDetail {
+  range: { start: number; end: number; at: string };
+  picture: { width: number; height: number };
+  measured: {
+    frames: Array<{ frame: number; at: string; x: number; y: number; w: number; h: number; state: string }>;
+    lost: { at: string } | null;
+    about: string;
+  };
+  fitted: {
+    properties: Record<
+      string,
+      Array<{
+        at: string;
+        status: string;
+        from?: number;
+        to?: number;
+        suggested?: string;
+        quality?: string;
+        note?: string;
+        candidates?: Array<{ type: string; css?: string; spring?: Record<string, number>; startMs: number; durationMs?: number; rms: number; max: number }>;
+      }>
+    >;
+    about: string;
+  };
+  images: Array<{ name: string; width: number; height: number; tokens: number }>;
+}
 
 /** The parts of a compare result (engine/src/aulve_engine/analyses/compare.py) aulve_compare answers with. */
 interface CompareDetail {

@@ -6,10 +6,12 @@ replica that starts later can be shifted into place). For every compared pair (a
 sampled when there are more than ``MAX_COMPARED``):
 
 - SSIM (Wang et al. 2004: 11 x 11 Gaussian window, sigma 1.5, on luma), 1 for identical pictures;
-- the mean difference (largest RGB channel difference, 0-1).
+- the share of the picture that differs (largest RGB channel difference at least ``DIFF_LEVEL``).
 
-Stretches where SSIM stays below ``threshold`` are listed worst first, with the frame addresses of both
-media, and the regions where the pictures differ most (on average over the compared frames) as boxes.
+A frame differs when SSIM is below ``threshold`` or at least ``minArea`` of the picture differs (SSIM is a
+whole-picture mean that a clearly misplaced element barely moves). Runs of differing frames are listed
+worst first, with the frame addresses of both media, and the regions that differ in at least a fifth of
+the differing frames as boxes.
 The pictures: rows of [original | replica | difference heat map], each labelled with both frame
 addresses and the SSIM, at the worst moments and evenly between them. B is scaled to A's size; a
 different shape is reported, not cropped.
