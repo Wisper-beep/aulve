@@ -16,6 +16,8 @@ for quick requests, and reports each change as a ``task.update`` notification.
   queued, until they are done and then reads their result files from ``ctx.inputs``. It fails if one
   of them fails or is cancelled. Cancelling the waiting task leaves them running (their results are
   cached and useful by themselves).
+  ``needs`` may also be a function of the parameters, for kinds where only some requests read
+  another kind (a contact sheet picked by motion needs scan; one picked evenly does not).
 """
 
 from __future__ import annotations
@@ -79,8 +81,12 @@ class AnalysisKind:
     validate: Callable[[dict[str, Any]], None] | None = None
     #: Short human label, e.g. "Cuts and motion".
     title: str = ""
-    #: Kinds whose default-parameter results this one reads (``ctx.inputs``); they run first.
-    needs: tuple[str, ...] = ()
+    #: Kinds whose default-parameter results this one reads (``ctx.inputs``); they run first. A function
+    #: of the merged parameters when only some requests need them (frames picked by motion need scan).
+    needs: tuple[str, ...] | Callable[[Mapping[str, Any]], tuple[str, ...]] = ()
+
+    def needs_for(self, params: Mapping[str, Any]) -> tuple[str, ...]:
+        return tuple(self.needs(params)) if callable(self.needs) else self.needs
 
 
 REGISTRY: dict[str, AnalysisKind] = {}
@@ -163,9 +169,9 @@ def _write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def _needs_versions(kind: AnalysisKind, registry: Mapping[str, AnalysisKind]) -> dict[str, int]:
+def _needs_versions(needs: tuple[str, ...], registry: Mapping[str, AnalysisKind]) -> dict[str, int]:
     """A result is stale once a kind it was made from changes."""
-    return {name: registry[name].version for name in kind.needs if name in registry}
+    return {name: registry[name].version for name in needs if name in registry}
 
 
 def _read_result(
@@ -258,7 +264,9 @@ class Task:
     future: Future[None] | None = None
     last_notified: float = 0.0
     fp: str = ""
-    #: Tasks of ``kind.needs`` this one waits for (id -> kind name), and the result files of those done.
+    #: What this task needs (``kind.needs_for(params)``), the tasks of those it waits for (id -> kind
+    #: name), and the result files of those done.
+    needs: tuple[str, ...] = ()
     waiting: dict[str, str] = field(default_factory=dict)
     inputs: dict[str, Path] = field(default_factory=dict)
 
@@ -332,7 +340,8 @@ class TaskRunner:
         folder = Path(out_dir) / fp
         result_path = folder / result_name(kind, merged)
         key = f"{Path(out_dir).resolve()}|{fp}|{kind.name}|{_canonical(merged)}"
-        missing = [name for name in kind.needs if name not in self._registry]
+        needs = kind.needs_for(merged)
+        missing = [name for name in needs if name not in self._registry]
         if missing:
             raise AulveError("E_TASK_UNKNOWN_KIND", f"{kind.name} needs {', '.join(missing)}, which is not available")
 
@@ -350,8 +359,9 @@ class TaskRunner:
                 key=key,
                 meta=dict(meta or {}),
                 fp=fp,
+                needs=needs,
             )
-            cached = _read_result(result_path, kind, fp, merged, _needs_versions(kind, self._registry))
+            cached = _read_result(result_path, kind, fp, merged, _needs_versions(needs, self._registry))
             if cached is not None:
                 task.state, task.cached = "done", True
                 task.started_at = task.finished_at = task.created_at
@@ -361,12 +371,12 @@ class TaskRunner:
             else:
                 self._remember(task)
                 self._active[key] = task
-                if kind.needs:
-                    task.progress = {"fraction": None, "message": f"waiting for {', '.join(kind.needs)}"}
+                if needs:
+                    task.progress = {"fraction": None, "message": f"waiting for {', '.join(needs)}"}
                 else:
                     task.future = self._pool.submit(self._run, task, fp)
         self._send(task, force=True)
-        if task.state == "queued" and kind.needs:
+        if task.state == "queued" and needs:
             self._start_needs(task, path, out_dir, meta)
         return task.snapshot()
 
@@ -374,7 +384,7 @@ class TaskRunner:
         """Start (or join) each kind the task needs, then run it once they are all done."""
         snapshots: list[dict[str, Any]] = []
         try:
-            for name in task.kind.needs:
+            for name in task.needs:
                 snapshots.append(self.start(name, path, out_dir, None, meta))
         except AulveError as e:
             with self._lock:
@@ -418,7 +428,7 @@ class TaskRunner:
 
     def _maybe_submit(self, task: Task) -> None:
         """Call with the lock held: run the task once every kind it needs has a result."""
-        if task.state == "queued" and task.future is None and all(n in task.inputs for n in task.kind.needs):
+        if task.state == "queued" and task.future is None and all(n in task.inputs for n in task.needs):
             if task.cancel_event.is_set():
                 self._finish(task, "cancelled")
                 return
@@ -529,7 +539,7 @@ class TaskRunner:
                 "kindVersion": kind.version,
                 "engine": __version__,
                 "params": task.params,
-                **({"needs": _needs_versions(kind, self._registry)} if kind.needs else {}),
+                **({"needs": _needs_versions(task.needs, self._registry)} if task.needs else {}),
                 "summary": output.summary,
                 "files": output.files,
                 **output.detail,

@@ -3,7 +3,7 @@ import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
 import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
-import { loadAnalysisResult, loadMarkers } from './analysis/results.js';
+import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
 import type { AnalysisTasks } from './analysis/tasks.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
@@ -284,6 +284,14 @@ export function registerIpc(ctx: AppContext): void {
   ipcMain.handle(IPC.analysisResult, async (_e, mediaId: string, kind: string) =>
     ctx.currentProject ? loadAnalysisResult(ctx.currentProject, String(mediaId), String(kind)) : null,
   );
+  ipcMain.handle(IPC.analysisImage, async (_e, taskId: string, name: string) => {
+    if (!ctx.currentProject) return null;
+    try {
+      return await loadTaskImage(ctx.currentProject, ctx.tasks.get(String(taskId)), String(name));
+    } catch {
+      return null; // a task forgotten after an engine restart
+    }
+  });
   ctx.tasks.onUpdate((task) => {
     if (ctx.currentProject && task.meta.project === ctx.currentProject.dir) ctx.window()?.webContents.send(IPC.analysisTaskEvent, task);
   });

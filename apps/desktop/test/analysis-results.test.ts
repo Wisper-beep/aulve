@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OpenProject } from '../src/shared/api.js';
-import { loadAnalysisResult, loadMarkers } from '../src/main/analysis/results.js';
+import type { AnalysisTask, OpenProject } from '../src/shared/api.js';
+import { loadAnalysisResult, loadMarkers, loadTaskImage } from '../src/main/analysis/results.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
 import { createProject, writeManifest } from '../src/main/project/project-store.js';
 
@@ -69,5 +69,34 @@ describe('analysis results', () => {
     const options = { timeline: async () => ({ kind: 'cfr' as const, fps: [30, 1] as [number, number], frameCount: 90 }), markers: (id: string) => loadMarkers(project, id) };
     const a = await addAnnotation(project, { media: 'm1', at: '@cut1..@cut1+5f', kind: 'comment', text: 'x' }, options);
     expect(a.at).toBe('01s00f..01s05f');
+  });
+
+  it('gives a task image as a data URL only from a finished task of this project, inside it', async () => {
+    const dir = join(project.dir, 'analysis', 'm1', 'fp1');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'frames.sheet1.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    await writeFile(join(dir, 'frames.json'), '{}');
+    await writeFile(join(base, 'outside.jpg'), Buffer.from([0xff, 0xd8]));
+    const task = (files: Record<string, string>, projectDir = project.dir): AnalysisTask => ({
+      taskId: 't-1',
+      kind: 'frames',
+      title: 'Frames',
+      params: {},
+      meta: { project: projectDir, media: 'm1' },
+      state: 'done',
+      progress: { fraction: 1, message: null },
+      cached: false,
+      createdAt: 0,
+      startedAt: 0,
+      finishedAt: 0,
+      result: { summary: {}, file: join(dir, 'frames.json'), files },
+    });
+    const sheet = join(dir, 'frames.sheet1.jpg');
+    expect(await loadTaskImage(project, task({ sheet1: sheet }), 'sheet1')).toBe('data:image/jpeg;base64,/9j/2Q==');
+    expect(await loadTaskImage(project, task({ sheet1: sheet }), 'sheet2')).toBeNull();
+    expect(await loadTaskImage(project, task({ sheet1: sheet }, join(base, 'other')), 'sheet1')).toBeNull(); // another project's task
+    expect(await loadTaskImage(project, task({ sheet1: join(base, 'outside.jpg') }), 'sheet1')).toBeNull(); // outside the project
+    expect(await loadTaskImage(project, task({ data: join(dir, 'frames.json') }), 'data')).toBeNull(); // not an image
+    expect(await loadTaskImage(project, task({ sheet1: join(dir, 'gone.jpg') }), 'sheet1')).toBeNull();
   });
 });

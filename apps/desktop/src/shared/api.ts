@@ -382,6 +382,8 @@ export interface AulveApi {
     cancel(taskId: string): Promise<Result<AnalysisTask>>;
     /** The cached result of `kind` (default parameters) for a media of the open project, or null. */
     result(mediaId: string, kind: string): Promise<Record<string, unknown> | null>;
+    /** An image a finished task of the open project wrote (`result.files[name]`), as a data URL, or null. */
+    image(taskId: string, name: string): Promise<string | null>;
     /** Every change of a task (started, progress, finished), from the app or an agent. */
     onTask(listener: (task: AnalysisTask) => void): () => void;
   };
@@ -456,6 +458,7 @@ export const IPC = {
   analysisStart: 'analysis:start',
   analysisCancel: 'analysis:cancel',
   analysisResult: 'analysis:result',
+  analysisImage: 'analysis:image',
   analysisTaskEvent: 'analysis:task-event',
   projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',

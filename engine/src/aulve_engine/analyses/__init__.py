@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from . import audio as audio  # noqa: F401 - registers audio
+from . import frames as frames  # noqa: F401 - registers frames
 from . import scan as scan  # noqa: F401 - registers scan
 from . import sync as sync  # noqa: F401 - registers sync
 

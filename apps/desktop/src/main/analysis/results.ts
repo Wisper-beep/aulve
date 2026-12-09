@@ -4,8 +4,8 @@
  * sync results also name the media's markers (@cut3, @shot2, @beat8, @bar2, @jump1...) for frame addresses.
  */
 import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { OpenProject } from '../../shared/api.js';
+import { extname, isAbsolute, join, relative } from 'node:path';
+import type { AnalysisTask, OpenProject } from '../../shared/api.js';
 import { analysisDir } from '../project/media-store.js';
 
 export type MarkerTable = Readonly<Record<string, number>>;
@@ -63,4 +63,23 @@ export async function loadMarkers(project: OpenProject, mediaId: string): Promis
     }
   }
   return out;
+}
+
+const IMAGE_TYPES: Readonly<Record<string, string>> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
+
+/**
+ * An image a task wrote (a contact sheet, a spectrogram), as a data URL for the window; null unless
+ * the task belongs to `project`, has finished with that file, and the file is an image inside the project.
+ */
+export async function loadTaskImage(project: OpenProject, task: AnalysisTask, name: string): Promise<string | null> {
+  const file = task.meta.project === project.dir ? task.result?.files[name] : undefined;
+  if (!file) return null;
+  const type = IMAGE_TYPES[extname(file).toLowerCase()];
+  const rel = relative(project.dir, file);
+  if (!type || rel.startsWith('..') || isAbsolute(rel)) return null;
+  try {
+    return `data:${type};base64,${(await readFile(file)).toString('base64')}`;
+  } catch {
+    return null;
+  }
 }

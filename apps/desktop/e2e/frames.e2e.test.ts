@@ -1,0 +1,93 @@
+/**
+ * End-to-end: pictures for an agent with the real engine. The timeline's contact sheet button makes a
+ * sheet of scan-30.webm (frames picked where the picture changes, so it scans first) and opens it. An
+ * agent asks for an onion view of motion-30.webm over MCP and gets the picture with the numbers; the
+ * person sees the same picture from the task list, marked as the agent's.
+ */
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Page } from 'playwright-core';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { McpState } from '../src/shared/api.js';
+import { type Session, canRunE2e, captureFailure, helpers, outDir, startSession, waitFor } from './harness.js';
+
+let session: Session;
+let page: Page;
+let client: Client;
+let h: ReturnType<typeof helpers>;
+
+type Content = Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+
+async function callRaw(name: string, args: Record<string, unknown> = {}): Promise<Content> {
+  const r = (await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 })) as { isError?: boolean; content: Content };
+  if (r.isError) throw new Error(r.content[0]?.text);
+  return r.content;
+}
+
+const viewer = () => page.getByTestId('frames-viewer');
+
+describe.skipIf(!canRunE2e)('frames e2e (needs uv and a build)', () => {
+  beforeAll(async () => {
+    session = await startSession('画面 项目', ['scan-30.webm', 'motion-30.webm'], ['scan-30.webm', 'motion-30.webm']);
+    page = session.page;
+    h = helpers(page);
+    const state = await waitFor('MCP listening', () => session.api((a) => a.mcp.state()), (s: McpState) => s.phase === 'listening');
+    const copied = await session.api((a) => a.mcp.copySetup('json'));
+    if (!copied.ok) throw new Error(JSON.stringify(copied));
+    const config = JSON.parse(await session.app.evaluate(({ clipboard }) => clipboard.readText())) as { mcpServers: { aulve: { headers: { Authorization: string } } } };
+    client = new Client({ name: 'aulve-e2e', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(state.url!), { requestInit: { headers: { Authorization: config.mcpServers.aulve.headers.Authorization } } }));
+  });
+
+  afterAll(async () => {
+    await client?.close().catch(() => undefined);
+    await session?.close();
+  });
+
+  afterEach(async (ctx) => {
+    if (ctx.task.result?.state === 'fail') await captureFailure(page, ctx.task.name);
+  });
+
+  it('makes a contact sheet from the timeline (scanning first) and shows it', async () => {
+    await h.selectMedia('m1');
+    const button = page.getByTestId('frames-button');
+    expect(await button.getAttribute('data-state')).toBe('none');
+    await button.click();
+    await waitFor('viewer open', () => viewer().getAttribute('data-images'), (n) => n === '1', 120_000);
+    expect(await button.getAttribute('data-state')).toBe('none');
+    // Picking by motion needed the scan, which ran as an analysis of its own.
+    await waitFor('scan shown', () => page.getByTestId('scan-button').getAttribute('data-state'), (s) => s === 'done');
+    const img = page.getByTestId('frames-image-sheet1');
+    const size = await img.evaluate((el) => [(el as unknown as { naturalWidth: number }).naturalWidth, (el as unknown as { naturalHeight: number }).naturalHeight]);
+    expect(size[0]).toBeGreaterThan(600); // 12 frames of 320 x 180 with their labels
+    expect(size[0]! * size[1]!).toBeLessThanOrEqual(1_150_000);
+    await page.screenshot({ path: join(outDir, 'frames-viewer.png') });
+    await page.getByTestId('frames-close').click();
+    await waitFor('viewer closed', () => viewer().count(), (n) => n === 0);
+  });
+
+  it('gives the agent the picture with the numbers, and shows the person what the agent saw', async () => {
+    const content = await callRaw('aulve_frames', { media: 'm2', view: 'onion', wait_seconds: 50 });
+    expect(content.map((c) => c.type)).toEqual(['text', 'image']);
+    expect(content[1]!.mimeType).toBe('image/jpeg');
+    writeFileSync(join(outDir, 'frames-onion.jpg'), Buffer.from(content[1]!.data!, 'base64'));
+    const answer = JSON.parse(content[0]!.text!) as { state: string; frames: Array<{ at: string; moving_parts: unknown[] }>; images: Array<{ tokens: number }> };
+    expect(answer.state).toBe('done');
+    expect(answer.frames).toHaveLength(6);
+    expect(answer.frames[0]!.at).toBe('m2@00s00f');
+    expect(answer.frames.every((f) => Array.isArray(f.moving_parts))).toBe(true);
+    expect(answer.images[0]!.tokens).toBeGreaterThan(0);
+
+    // The task list has it, started by the agent, with its picture.
+    await page.getByTestId('task-status').click();
+    const view = page.locator('[data-testid^="task-view-"]');
+    await waitFor('agent frames task listed', () => view.count(), (n) => n >= 2);
+    await view.first().click(); // newest first: the agent's onion
+    await waitFor('viewer open', () => viewer().getAttribute('data-images'), (n) => n === '1');
+    expect(await viewer().textContent()).toContain('m2@');
+    await page.getByTestId('frames-close').click();
+    await page.keyboard.press('Escape');
+  });
+});

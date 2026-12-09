@@ -3,11 +3,12 @@
  * task (started here or by an agent) with its progress, result or error, and a cancel button.
  */
 import { Button, Caption1, Popover, PopoverSurface, PopoverTrigger, ProgressBar, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { Bot16Regular, CheckmarkCircle16Filled, DataHistogram16Regular, Dismiss16Regular, DismissCircle16Regular, ErrorCircle16Filled } from '@fluentui/react-icons';
+import { Bot16Regular, CheckmarkCircle16Filled, DataHistogram16Regular, Dismiss16Regular, DismissCircle16Regular, ErrorCircle16Filled, Image16Regular } from '@fluentui/react-icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { AnalysisTask } from '../../../shared/api';
 import { type MessageKey, hasMessage, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import { FramesViewer } from './FramesViewer';
 
 const api = window.aulve;
 
@@ -118,6 +119,8 @@ function TaskItem({ task }: { task: AnalysisTask }) {
   const shell = useShellStyles();
   const { t } = useI18n();
   const [cancelling, setCancelling] = useState(false);
+  const [viewing, setViewing] = useState(false);
+  const pictures = task.kind === 'frames' && task.state === 'done' && task.result && Object.keys(task.result.files).length > 0;
   const kindKey = `tasks.kind.${task.kind}`;
   const name = hasMessage(kindKey) ? t(kindKey) : task.title;
   const active = ACTIVE.has(task.state);
@@ -137,6 +140,11 @@ function TaskItem({ task }: { task: AnalysisTask }) {
           {task.meta.media ? ` · ${task.meta.media}` : ''}
         </span>
         {task.meta.source === 'agent' && <Bot16Regular aria-label={t('tasks.byAgent')} />}
+        {pictures && (
+          <Button size="small" appearance="subtle" icon={<Image16Regular />} onClick={() => setViewing(true)} data-testid={`task-view-${task.taskId}`}>
+            {t('frames.open')}
+          </Button>
+        )}
         {active && <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} disabled={cancelling} onClick={() => void cancel()} aria-label={t('tasks.cancel')} title={t('tasks.cancel')} data-testid={`task-cancel-${task.taskId}`} />}
       </div>
       {active && <ProgressBar thickness="medium" value={task.state === 'running' && task.progress.fraction !== null ? task.progress.fraction : undefined} />}
@@ -152,6 +160,7 @@ function TaskItem({ task }: { task: AnalysisTask }) {
           {task.error.code}: {task.error.message}
         </Caption1>
       )}
+      {pictures && <FramesViewer task={viewing ? task : null} onClose={() => setViewing(false)} />}
     </div>
   );
 }

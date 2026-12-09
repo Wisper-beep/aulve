@@ -12,7 +12,7 @@
  * frame-based, while wavesurfer's model is time-based.
  */
 import { Button, Caption1, Spinner, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, MusicNote220Regular, Pulse20Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
+import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, Grid20Regular, MusicNote220Regular, Pulse20Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection, SyncEvent, SyncResult } from '../../../shared/api';
@@ -85,6 +85,10 @@ export interface TimelineProps {
   /** Absent for media without picture or sound. */
   onSync?: () => void;
   onToggleSync?: () => void;
+  /** A frames task started from the timeline (its button waits while it runs). */
+  framesTask?: AnalysisTask | null;
+  /** Make a contact sheet of the range (or of the whole media). */
+  onFrames?: (range: { start: number; end: number } | null) => void;
 }
 
 /** How a sync event reads: its offset (or why there is none), and its beat. */
@@ -207,6 +211,8 @@ export function TimelineView({
   syncShown = true,
   onSync,
   onToggleSync,
+  framesTask = null,
+  onFrames,
 }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -962,6 +968,21 @@ export function TimelineView({
         {onScan && <ScanControl scan={scan} task={scanTask} shown={scanShown} onScan={onScan} onToggle={onToggleScan} />}
         {onAudio && <AudioControl audio={audio} task={audioTask} shown={audioShown} onAudio={onAudio} onToggle={onToggleAudio} />}
         {onSync && <SyncControl sync={sync} task={syncTask} shown={syncShown} onSync={onSync} onToggle={onToggleSync} />}
+        {onFrames && (
+          <Tooltip content={t(sel ? 'timeline.framesHintSelection' : 'timeline.framesHint')} relationship="description">
+            <Button
+              size="small"
+              appearance="subtle"
+              className={styles.scanButton}
+              icon={framesTask ? <Spinner size="extra-tiny" /> : <Grid20Regular />}
+              disabled={framesTask !== null}
+              onClick={() => onFrames(sel ? { start: sel.start, end: sel.end } : null)}
+              aria-label={t('timeline.frames')}
+              data-testid="frames-button"
+              data-state={framesTask ? 'running' : 'none'}
+            />
+          </Tooltip>
+        )}
         <span className={styles.spacer} />
         {sel ? (
           <>

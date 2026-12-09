@@ -85,6 +85,7 @@ import { BriefComposer, type ComposerInit, type SourceOption } from './component
 import { BriefView, BriefsPanel } from './components/Briefs';
 import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
+import { FramesViewer } from './components/FramesViewer';
 import { TaskStatus } from './components/TaskStatus';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
@@ -240,6 +241,35 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     },
     [activeId, t, setScanTask, setAudioTask, setSyncTask],
   );
+
+  // A contact sheet started from the timeline: the button waits for it, then the viewer opens.
+  const [framesTask, setFramesTask] = useState<AnalysisTask | null>(null);
+  const [framesShown, setFramesShown] = useState<AnalysisTask | null>(null);
+  useEffect(() => setFramesTask(null), [activeId]);
+  const startFrames = useCallback(
+    async (range: { start: number; end: number } | null) => {
+      if (!activeId) return;
+      const r = await api.analysis.start({ media: activeId, kind: 'frames', params: { label: `${activeId}@`, ...(range && { start: range.start, end: range.end }) } });
+      if (!r.ok) return setNotice(errorNotice(t, r.error));
+      if (r.value.state === 'done') setFramesShown(r.value);
+      else if (r.value.state === 'failed' && r.value.error) setNotice(errorNotice(t, r.value.error));
+      else setFramesTask(r.value);
+    },
+    [activeId, t],
+  );
+  const framesTaskId = framesTask?.taskId;
+  useEffect(() => {
+    if (!framesTaskId) return;
+    const settle = (task: AnalysisTask) => {
+      if (task.taskId !== framesTaskId || task.state === 'queued' || task.state === 'running') return;
+      setFramesTask(null);
+      if (task.state === 'done') setFramesShown(task);
+      else if (task.error) setNotice(errorNotice(t, task.error));
+    };
+    const off = api.analysis.onTask(settle);
+    void api.analysis.list().then((list) => list.forEach(settle)); // finished before we listened
+    return off;
+  }, [framesTaskId, t]);
 
   // Briefs of the project, reloaded whenever a brief file changes.
   const reloadBriefs = useCallback(() => {
@@ -864,6 +894,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     syncShown={syncShown}
                     onSync={active.summary?.hasAudio && active.summary.hasVideo ? () => void startAnalysis('sync') : undefined}
                     onToggleSync={() => setSyncShown((v) => !v)}
+                    framesTask={framesTask}
+                    onFrames={active.summary?.hasVideo ? (range) => void startFrames(range) : undefined}
                   />
                 ) : (
                   <section className={styles.pane}>
@@ -939,6 +971,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             <McpStatus />
             <TaskStatus projectDir={project?.dir ?? null} />
           </footer>
+          <FramesViewer task={framesShown} onClose={() => setFramesShown(null)} />
 
           {/* Notices sit over the preview column only, so they never cover the panels or the inspector. */}
           {notice && (

@@ -97,6 +97,7 @@ describe('MCP tools', () => {
       'aulve_add_annotation',
       'aulve_audio',
       'aulve_cancel_task',
+      'aulve_frames',
       'aulve_get_active_brief',
       'aulve_get_brief',
       'aulve_get_interpretation_feedback',
@@ -403,6 +404,60 @@ describe('MCP tools', () => {
     const shifted = await call<Record<string, unknown>>('aulve_sync_report', { media: 'm2', wait_seconds: 5 });
     expect(shifted.next).toContain('shift the whole audio by -66.7 ms');
     expect(engine.calls.filter((c) => c.method === 'task.start').map((c) => (c.params as { kind: string }).kind)).toEqual(['sync', 'sync']);
+  });
+
+  it('gives the frames as images with their addresses, resolving ranges and frames to numbers', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    markers = { m1: { cut2: 60 } };
+    const file = join(base, 'frames-x.json');
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
+    await writeFile(join(base, 'x.sheet1.jpg'), jpeg);
+    await writeFile(
+      file,
+      JSON.stringify({
+        range: { at: '01s00f..03s00f' },
+        frames: [
+          { frame: 30, at: '01s00f', reason: 'start', image: 'sheet1', tile: [4, 4, 100, 56] },
+          { frame: 60, at: '02s00f', reason: 'cut', image: 'sheet1', tile: [108, 4, 100, 56] },
+        ],
+        dropped: [{ frame: 45, at: '01s15f', sameAs: 30 }],
+        images: [{ name: 'sheet1', file: 'x.sheet1.jpg', width: 212, height: 96, tokens: 27 }],
+        about: 'picked frames',
+      }),
+    );
+    engine.beforeStartAnswer = (task: { taskId: string }) =>
+      setTimeout(
+        () =>
+          engine.emit(task.taskId, {
+            state: 'done',
+            finishedAt: Date.now(),
+            progress: { fraction: 1, message: null },
+            result: { summary: { view: 'sheet', frames: 2 }, file, files: { sheet1: join(base, 'x.sheet1.jpg') } },
+          }),
+        20,
+      );
+    const r = (await client.callTool({ name: 'aulve_frames', arguments: { range: '01s00f..@cut2+20f', wait_seconds: 5 } })) as {
+      content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+    };
+    expect(r.content.map((c) => c.type)).toEqual(['text', 'image']);
+    expect(r.content[1]).toMatchObject({ mimeType: 'image/jpeg', data: jpeg.toString('base64') });
+    const answer = JSON.parse(r.content[0]!.text!) as Record<string, unknown>;
+    expect(answer).toMatchObject({ kind: 'frames', state: 'done', range: 'm1@01s00f..03s00f', dropped_near_duplicates: ['m1@01s15f'] });
+    expect(answer.frames).toEqual([
+      { at: 'm1@01s00f', reason: 'start', image: 'sheet1' },
+      { at: 'm1@02s00f', reason: 'cut', image: 'sheet1' },
+    ]);
+    const params = () => (engine.calls.filter((c) => c.method === 'task.start').at(-1)!.params as { params: Record<string, unknown> }).params;
+    expect(params()).toEqual({ view: 'sheet', count: 0, label: 'm1@', start: 30, end: 80, pick: 'auto' });
+
+    // Exact frames (a sampled range gives its frames), and no pictures when not wanted.
+    const numbers = (await client.callTool({ name: 'aulve_frames', arguments: { at: ['@cut2', '00s00f..00s20f:10f'], include_images: false, wait_seconds: 5 } })) as {
+      content: Array<{ type: string }>;
+    };
+    expect(numbers.content.map((c) => c.type)).toEqual(['text']);
+    expect(params()).toMatchObject({ pick: 'at', frames: [0, 10, 20, 60] });
+    // A range is not a frame.
+    expect(await callError('aulve_frames', { at: ['01s00f..02s00f'] })).toMatch(/^E_BAD_ADDRESS/);
   });
 
   it('says when no project is open', async () => {

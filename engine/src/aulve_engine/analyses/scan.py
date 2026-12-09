@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -439,25 +438,6 @@ class _Store:
         self.arrays = {}
 
 
-def _index_mapper(tl: dict[str, Any]) -> tuple[Callable[[int], int | None], Callable[[int], int]]:
-    """index_of(pts) and pts_of(index) on the media's frame timeline."""
-    spec = tl["timeline"]
-    if spec["kind"] == "pts":
-        pts_list = [int(p) for p in spec["pts"]]
-        lookup = {p: i for i, p in enumerate(pts_list)}
-        return lookup.get, pts_list.__getitem__
-    origin = int(tl["origin"]["pts"])
-    tb = Fraction(*tl["origin"]["timebase"])
-    fps = Fraction(*spec["fps"])
-    count = int(spec["frameCount"])
-
-    def index_of(p: int) -> int | None:
-        i = round((p - origin) * tb * fps)
-        return i if 0 <= i < count else None
-
-    return index_of, (lambda i: origin + round(Fraction(i) / fps / tb))
-
-
 def _decode(ctx: TaskContext, path: Path, tl: dict[str, Any], store: _Store, size: tuple[int, int]) -> None:
     """Record frames store.done.. (frame store.done - 1 is decoded again to restore the previous-frame state)."""
     import av
@@ -466,7 +446,7 @@ def _decode(ctx: TaskContext, path: Path, tl: dict[str, Any], store: _Store, siz
     from scenedetect.detectors import ContentDetector
 
     n = int(tl["frameCount"])
-    index_of, pts_of = _index_mapper(tl)
+    index_of, pts_of = media.index_mapper(tl)
     nominal = tl.get("nominalFps")
     fps = float(Fraction(*nominal)) if nominal else 30.0
     w, h = size

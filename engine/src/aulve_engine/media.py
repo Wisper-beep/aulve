@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
@@ -116,6 +116,25 @@ def _cfr_fit(pts: list[int], tb: Fraction, fps: Fraction | None) -> bool:
     if step < 2:  # a one-tick tolerance would be half a frame or more
         return False
     return all(abs(p - pts[0] - i * step) <= 1 for i, p in enumerate(pts))
+
+
+def index_mapper(tl: dict[str, Any]) -> tuple[Callable[[int], int | None], Callable[[int], int]]:
+    """index_of(pts) and pts_of(index) on a frame timeline (the dict ``frame_timeline`` returns)."""
+    spec = tl["timeline"]
+    if spec["kind"] == "pts":
+        pts_list = [int(p) for p in spec["pts"]]
+        lookup = {p: i for i, p in enumerate(pts_list)}
+        return lookup.get, pts_list.__getitem__
+    origin = int(tl["origin"]["pts"])
+    tb = Fraction(*tl["origin"]["timebase"])
+    fps = Fraction(*spec["fps"])
+    count = int(spec["frameCount"])
+
+    def index_of(p: int) -> int | None:
+        i = round((p - origin) * tb * fps)
+        return i if 0 <= i < count else None
+
+    return index_of, (lambda i: origin + round(Fraction(i) / fps / tb))
 
 
 def frame_timeline(path: str | os.PathLike[str]) -> dict[str, Any]:

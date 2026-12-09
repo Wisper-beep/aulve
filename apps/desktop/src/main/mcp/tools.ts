@@ -67,6 +67,7 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
   'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
   'aulve_sync_report measures how far each cut, flash and jump is from its sound (and its nearest beat), and says whether one shift of the whole audio would fix it.',
+  'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -583,6 +584,93 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
+    'aulve_frames',
+    {
+      title: 'Frames to look at',
+      description: [
+        'Pictures of one media for you to look at, returned as images with the numbers behind them. Read the numbers first; look at the pictures when you need to see.',
+        'view "sheet" (contact sheet): frames in a grid, at most 12 per image, each labelled with its frame address. By default the frames go where the picture changes (cuts and motion peaks always get one; it runs aulve_scan first when needed); pick "even" spaces them evenly; at lists exact frames (one address gives a single frame at full size). Near-duplicates of the frame before are dropped.',
+        'view "onion": 2-12 frames of a range (6, evenly spaced, by default) over one picture, each moving part tinted by its time (blue early, red late): the path and spacing of a movement (bunched: slow, spread: fast). Lists the moving parts of each frame (box and centre in source pixels). Use it on still shots.',
+        'view "diff": where the picture changes over a range (or between the two frames in at), as a heat map, with the changing regions as boxes (source pixels and 0-1) and their share of all the change.',
+        'Each image is at most 1568 px on its longer side and about 1.15 MP (about 1,600 tokens or less); tokens tells the cost. Results are cached.',
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        view: z.enum(['sheet', 'onion', 'diff']).default('sheet'),
+        range: z.string().optional().describe('Frame range to cover, e.g. "02s..04s", "@shot2..@shot3-1f", "@cut2-10f..@cut2+10f"; defaults to the whole media'),
+        at: z.array(z.string()).max(48).optional().describe('Exact frames instead of picking, e.g. ["08s10f", "@cut3", "#250"]; a sampled range such as "2s..4s:10f" gives its frames'),
+        pick: z.enum(['auto', 'motion', 'even']).default('auto').describe('How to pick frames when at is not given (auto: motion for a sheet, even for an onion)'),
+        count: z.number().int().min(0).max(48).default(0).describe('Frames to pick (0: 12 for a sheet, 6 for an onion)'),
+        include_images: z.boolean().default(true).describe('Return the pictures; false gives only the numbers and the file paths'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ media, view, range, at, pick, count, include_images, wait_seconds }, extra) => {
+      try {
+        const p = requireProject();
+        const prefixed = [range, ...(at ?? [])].map((a) => a && /^([A-Za-z]\w*)@(?!@)/.exec(a.trim())?.[1]).find(Boolean);
+        const id = requireMedia(p, media ?? prefixed);
+        const tl = await timelineOf(p, id);
+        const markers = await b.markers(p, id);
+        const ctxOf = (timeline: Timeline) => (markers ? { timeline, markers } : { timeline });
+        const resolve = (address: string) => resolveAddress(address, { media: ctxOf(tl), mediaById: { [id]: ctxOf(tl) } });
+        const params: Record<string, unknown> = { view, count, label: `${id}@` };
+        if (range) {
+          const r = resolve(range);
+          params.start = r.start;
+          params.end = r.end;
+        }
+        if (at?.length) {
+          const frames = new Set<number>();
+          for (const a of at) {
+            const r = resolve(a);
+            if (r.frames) r.frames.forEach((f) => frames.add(f));
+            else if (r.start === r.end) frames.add(r.start);
+            else throw new AulveError('E_BAD_ADDRESS', `"${a}" is a range, not a frame`, 'Give single frames in at (or a sampled range such as 2s..4s:10f), and the range to cover in range.');
+          }
+          if (frames.size > 48) throw new AulveError('E_BAD_ADDRESS', `at gives ${frames.size} frames; at most 48`);
+          params.pick = 'at';
+          params.frames = [...frames].sort((x, y) => x - y);
+        } else params.pick = pick;
+        const started = await b.tasks.start(p, { media: id, kind: 'frames', params }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const taskInfo = taskView(t);
+        if (t.state !== 'done' || !t.result) return textResult(taskInfo);
+        const detail = JSON.parse(await readFile(t.result.file, 'utf8')) as FramesDetail;
+        const answer = {
+          ...taskInfo,
+          range: `${id}@${detail.range.at}`,
+          frames: detail.frames.slice(0, MAX_LISTED_FRAMES).map((f) => ({
+            at: `${id}@${f.at}`,
+            ...(f.reason && { reason: f.reason }),
+            ...(f.image && { image: f.image }),
+            ...(f.parts && { moving_parts: f.parts }),
+          })),
+          ...(detail.frames.length > MAX_LISTED_FRAMES && { frames_not_listed: detail.frames.length - MAX_LISTED_FRAMES }),
+          ...(detail.dropped?.length && { dropped_near_duplicates: detail.dropped.map((d) => `${id}@${d.at}`) }),
+          ...(detail.regions && { regions: detail.regions, changed: detail.changed }),
+          images: detail.images.map((i) => ({ name: i.name, file: t.result!.files[i.name], width: i.width, height: i.height, tokens: i.tokens })),
+          about: detail.about,
+          next: include_images
+            ? 'The pictures follow, in the order of images. Frame addresses in them are the ones listed here.'
+            : 'The pictures are at images[].file.',
+        };
+        const content: CallToolResult['content'] = [{ type: 'text', text: JSON.stringify(answer, null, 2) }];
+        if (include_images) {
+          for (const i of detail.images) {
+            const data = await readFile(t.result.files[i.name]!);
+            content.push({ type: 'image', data: data.toString('base64'), mimeType: 'image/jpeg' });
+          }
+        }
+        return { content };
+      } catch (e) {
+        return errorResult(e);
+      }
+    },
+  );
+
+  server.registerTool(
     'aulve_list_briefs',
     {
       title: 'List briefs',
@@ -731,6 +819,19 @@ export const MAX_WAIT_SECONDS = 50;
 const MAX_LISTED_MARKERS = 80;
 /** Flagged and ambiguous events aulve_sync_report lists. */
 const MAX_LISTED_EVENTS = 40;
+/** Frames aulve_frames lists (a diff covers up to 600). */
+const MAX_LISTED_FRAMES = 60;
+
+/** The parts of a frames result (engine/src/aulve_engine/analyses/frames.py) aulve_frames answers with. */
+interface FramesDetail {
+  range: { at: string };
+  frames: Array<{ frame: number; at: string; reason?: string; image?: string; parts?: unknown[] }>;
+  dropped?: Array<{ at: string }>;
+  regions?: unknown[];
+  changed?: number;
+  images: Array<{ name: string; width: number; height: number; tokens: number }>;
+  about: string;
+}
 
 /** A task as the agent sees it, with what to do next. */
 export function taskView(t: AnalysisTask) {
