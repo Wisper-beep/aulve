@@ -235,13 +235,53 @@ export interface AudioResult {
   beats: Array<AudioPoint & { index: number; strength: number; snapped: boolean }>;
   downbeats: { beatsPerBar: number | null; confidence: number; firstDownbeat?: number | null; reason?: string };
   bars: Array<AudioPoint & { index: number; beat: number }>;
-  onsets: Array<AudioPoint & { strength: number }>;
+  /** strength: the onset envelope (0-1); attackDb: how loud the sound that starts there is (dBFS). */
+  onsets: Array<AudioPoint & { strength: number; attackDb: number }>;
   loudness:
     | { integrated: number | null; range: number | null; truePeakDb: number | null; stepMs: number; startMs: number; momentary: number[]; shortTerm: number[] }
     | { error: string };
   onsetEnvelope: { stepMs: number; startMs: number; values: number[] };
   markers: Record<string, number>;
   summary: { bpm: number | null; beats: number; bars: number; beatsPerBar: number | null; onsets: number; loudness: number | null; truePeakDb: number | null };
+}
+
+/** A picture event of the sync report and the sound that goes with it (engine/src/aulve_engine/analyses/sync.py). */
+export interface SyncEvent {
+  index: number;
+  kind: 'cut' | 'flash' | 'jump';
+  name: string;
+  frame: number;
+  ms: number;
+  at: string;
+  frameMs: number;
+  /** The nearest loud onset within the window; offsets are sound time minus picture time (positive: sound late). */
+  sound: { ms: number; frame?: number; at?: string; onset: number; attackDb: number; offsetMs: number; offsetFrames: number } | null;
+  ambiguous: boolean;
+  flagged: boolean;
+  alternatives?: Array<{ ms: number; offsetMs: number; attackDb: number }>;
+  beat?: { index: number; ms: number; offsetMs: number; offsetFrames: number; onBeat: boolean; bar?: number };
+}
+
+/** The engine's `sync` result (schema aulve.sync/1). */
+export interface SyncResult {
+  frames: number;
+  tempo: { bpm: number | null };
+  events: SyncEvent[];
+  markers: Record<string, number>;
+  summary: {
+    events: number;
+    measured: number;
+    ambiguous: number;
+    unmatched: number;
+    flagged: number;
+    medianOffsetMs: number | null;
+    medianOffsetFrames: number | null;
+    medianAbsOffsetFrames: number | null;
+    maxAbsOffsetFrames: number | null;
+    worst: string | null;
+    systematicOffsetMs: number | null;
+    cutsOnBeat: number | null;
+  };
 }
 
 export interface AnalysisRequest {

@@ -95,6 +95,29 @@ def test_result_files_are_strict_json_with_silence(results: dict[str, Any]) -> N
             assert all(isinstance(v, float) and v >= audio.LOUDNESS_FLOOR for v in loud[key]), (name, key)
 
 
+def test_attack_levels_follow_the_click_levels(
+    clip_set: tuple[Path, dict[str, dict[str, Any]]], results: dict[str, Any]
+) -> None:
+    """attackDb tells loud from quiet (the onset strength does not): same click, 0 to -20 dB."""
+    truth, res = clip_set[1]["onsets.webm"], results["onsets.webm"]
+    want = [o["db"] for o in sorted(truth["onsets"], key=lambda o: o["ms"])]
+    got = [o["attackDb"] for o in res["onsets"]]
+    loudest = got[int(np.argmax(want))]
+    assert all(abs((g - loudest) - w) <= 1.0 for g, w in zip(got, want, strict=True)), (got, want)
+
+
+def test_attack_level_is_what_is_added() -> None:
+    """A click over a held tone reads by the click; the same tone starting reads by the tone."""
+    y = np.zeros(SR, np.float32)
+    t = np.arange(SR) / SR
+    y += (0.25 * np.sin(2 * np.pi * 220 * t)).astype(np.float32) * (t >= 0.2)  # -12 dBFS tone from 0.2 s
+    _click(y, 0.6, -6.0)
+    tone, click = audio.attack_db(y, [0.2, 0.6])
+    assert abs(tone - (-12.0)) <= 1.0, tone
+    assert click > tone + 3, (click, tone)
+    assert audio.attack_db(np.zeros(SR, np.float32), [0.5]) == [audio.ATTACK_FLOOR_DB]
+
+
 @pytest.mark.parametrize("name", BEAT_CLIPS)
 def test_tempo_beats_and_bars(
     clip_set: tuple[Path, dict[str, dict[str, Any]]], results: dict[str, Any], name: str

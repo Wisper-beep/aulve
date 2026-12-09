@@ -6,6 +6,7 @@ import os
 
 from . import audio as audio  # noqa: F401 - registers audio
 from . import scan as scan  # noqa: F401 - registers scan
+from . import sync as sync  # noqa: F401 - registers sync
 
 if os.environ.get("AULVE_ENGINE_DEBUG") == "1":
     from . import debug as debug  # noqa: F401 - registers debug.wait for tests

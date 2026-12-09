@@ -60,6 +60,8 @@ describe('analysis results', () => {
     expect(await loadMarkers(project, 'm1')).toEqual({ beat1: 0, beat2: 15, bar1: 0, onset1: 2 });
     await writeScan({ fingerprint: 'fp1', markers: { cut1: 30, shot1: 0, beat7: 3 } });
     expect(await loadMarkers(project, 'm1')).toEqual({ cut1: 30, shot1: 0, beat1: 0, beat2: 15, bar1: 0, onset1: 2 });
+    await writeResult('sync', { fingerprint: 'fp1', markers: { jump1: 40, cut1: 1 } });
+    expect(await loadMarkers(project, 'm1')).toEqual({ cut1: 30, shot1: 0, beat1: 0, beat2: 15, bar1: 0, onset1: 2, jump1: 40 });
   });
 
   it('lets the stores resolve marker addresses', async () => {

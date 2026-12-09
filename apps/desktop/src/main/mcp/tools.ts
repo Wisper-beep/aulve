@@ -5,6 +5,7 @@
  * Plain Node: app state comes from the backend, so the tools are tested
  * without Electron.
  */
+import { readFile } from 'node:fs/promises';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -28,7 +29,7 @@ import {
   resolveAnnotationAt,
 } from '@aulve/core';
 import { z } from 'zod';
-import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, UiState } from '../../shared/api.js';
+import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, SyncEvent, UiState } from '../../shared/api.js';
 import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
@@ -65,6 +66,7 @@ export const SERVER_INSTRUCTIONS = [
   'Long analyses run in the background as tasks that the person also sees in the app: follow one with aulve_task_status (wait_seconds keeps the call open until it finishes). Results are cached, so asking again is cheap.',
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
   'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
+  'aulve_sync_report measures how far each cut, flash and jump is from its sound (and its nearest beat), and says whether one shift of the whole audio would fix it.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -75,6 +77,7 @@ const FRAME_ADDRESSES = [
   '`m1@...`: an address on media m1. Seconds are real time from the first frame, not SMPTE timecode.',
   '`@cut3`, `@shot2+10f`, `@peak1-0.5s` (on media m2: `m2@@cut3`): markers from aulve_scan (cutN, shotN, dissolveN, fadeN, flashN, peakN, numbered from 1 in time order), with an optional offset.',
   '`@beat8`, `@bar3`, `@onset12`: markers from aulve_audio (the frame on screen when the beat, bar or onset sounds).',
+  '`@jump2`: picture jumps (motion spikes that are not cuts) from aulve_sync_report.',
 ];
 
 const LAYOUT = {
@@ -517,6 +520,69 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
+    'aulve_sync_report',
+    {
+      title: 'Sync report',
+      description: [
+        'Measure audio-picture sync on one media: for every hard cut, white flash and picture jump (a motion spike), the sound that goes with it (the nearest loud onset within windowMs) and its offset, plus the nearest beat when the music has a steady one.',
+        'Offsets are sound time minus picture time (positive: the sound is late), in ms and frames. Events with the sound more than earlyMs (40) early or lateMs (60) late are flagged (EBU R37). Events with two candidate sounds about as near are ambiguous and, like events with no sound near, left out of the statistics.',
+        'It runs scan and audio first when they have not run (as tasks of their own, cached). When done: the summary (median and worst offset in frames, systematic offset when one shift of the audio would fix everything), the flagged events and the ambiguous ones. result.file has every event.',
+        `wait_seconds (up to ${MAX_WAIT_SECONDS}) waits for it; otherwise follow it with aulve_task_status.`,
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30).describe('Wait this long for the report (and the scan and audio analysis it needs)'),
+        params: z
+          .record(z.string(), z.number())
+          .optional()
+          .describe('Advanced; leave out for the defaults. windowMs (250: how far a sound may be from its picture event), earlyMs (40), lateMs (60), jumpRatio (4) and jumpMin (0.015: how sudden a motion spike must be to count as a jump)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ media, wait_seconds, params }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        const id = requireMedia(p, media);
+        const started = await b.tasks.start(p, { media: id, kind: 'sync', ...(params && { params }) }, 'agent');
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const view = taskView(t);
+        if (t.state !== 'done' || !t.result) return view;
+        let events: SyncEvent[] = [];
+        try {
+          events = (JSON.parse(await readFile(t.result.file, 'utf8')) as { events?: SyncEvent[] }).events ?? [];
+        } catch {
+          return view;
+        }
+        const brief = (e: SyncEvent) => ({
+          at: `${id}@${e.at}`,
+          event: e.name,
+          sound_offset_frames: e.sound?.offsetFrames ?? null,
+          sound_offset_ms: e.sound?.offsetMs ?? null,
+          ...(e.beat && { beat_offset_frames: e.beat.offsetFrames }),
+        });
+        const flagged = events.filter((e) => e.flagged).sort((a, c) => Math.abs(c.sound?.offsetMs ?? 0) - Math.abs(a.sound?.offsetMs ?? 0));
+        const ambiguous = events.filter((e) => e.ambiguous);
+        const s = t.result.summary;
+        const systematic = typeof s.systematicOffsetMs === 'number' ? s.systematicOffsetMs : null;
+        const next =
+          systematic !== null
+            ? `The sound is ${Math.abs(systematic)} ms ${systematic > 0 ? 'late' : 'early'} at nearly every event: shift the whole audio by ${-systematic} ms rather than moving events one by one.`
+            : flagged.length
+              ? 'Flagged events are further off than EBU R37 allows. Move the picture event or its sound by the offset (positive: the sound is later than the picture), then run this again.'
+              : s.measured
+                ? 'Every measured event is within tolerance.'
+                : 'No picture event has a clear sound near it: nothing could be measured (see the events in result.file).';
+        return {
+          ...view,
+          flagged: flagged.slice(0, MAX_LISTED_EVENTS).map(brief),
+          ...(flagged.length > MAX_LISTED_EVENTS && { flagged_not_listed: flagged.length - MAX_LISTED_EVENTS }),
+          ...(ambiguous.length && { ambiguous: ambiguous.slice(0, MAX_LISTED_EVENTS).map((e) => `${id}@${e.at}`) }),
+          next,
+        };
+      }),
+  );
+
+  server.registerTool(
     'aulve_list_briefs',
     {
       title: 'List briefs',
@@ -663,6 +729,8 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
 export const MAX_WAIT_SECONDS = 50;
 /** Markers aulve_scan and aulve_audio list in their answers (the result file has all of them). */
 const MAX_LISTED_MARKERS = 80;
+/** Flagged and ambiguous events aulve_sync_report lists. */
+const MAX_LISTED_EVENTS = 40;
 
 /** A task as the agent sees it, with what to do next. */
 export function taskView(t: AnalysisTask) {

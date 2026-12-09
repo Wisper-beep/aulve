@@ -1,7 +1,7 @@
 /**
  * Cached analysis results of a project's media (written by the engine's task runner): the default
- * parameter result of a kind is `analysis/<media>/<fingerprint>/<kind>.json`. The scan and audio
- * results also name the media's markers (@cut3, @shot2, @beat8, @bar2...) for frame addresses.
+ * parameter result of a kind is `analysis/<media>/<fingerprint>/<kind>.json`. The scan, audio and
+ * sync results also name the media's markers (@cut3, @shot2, @beat8, @bar2, @jump1...) for frame addresses.
  */
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -47,10 +47,11 @@ export async function loadAnalysisResult(project: OpenProject, mediaId: string, 
 const MARKER_KINDS: ReadonlyArray<[kind: string, names: RegExp]> = [
   ['scan', /^(cut|shot|dissolve|fade|flash|peak)\d+$/],
   ['audio', /^(beat|bar|onset)\d+$/],
+  ['sync', /^jump\d+$/],
 ];
 
-/** Marker names for frame addresses, from the media's scan (@cut3, @shot2...) and audio analysis
- * (@beat8, @bar2, @onset5); undefined before either has run. */
+/** Marker names for frame addresses, from the media's scan (@cut3, @shot2...), audio analysis
+ * (@beat8, @bar2, @onset5) and sync report (@jump1); undefined before any of them has run. */
 export async function loadMarkers(project: OpenProject, mediaId: string): Promise<MarkerTable | undefined> {
   let out: Record<string, number> | undefined;
   for (const [kind, names] of MARKER_KINDS) {

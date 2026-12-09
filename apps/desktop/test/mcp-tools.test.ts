@@ -109,6 +109,7 @@ describe('MCP tools', () => {
       'aulve_project_info',
       'aulve_resolve_address',
       'aulve_scan',
+      'aulve_sync_report',
       'aulve_task_status',
       'aulve_write_interpretation',
     ]);
@@ -355,6 +356,53 @@ describe('MCP tools', () => {
     const free = await call<Record<string, unknown>>('aulve_audio', { media: 'm2', wait_seconds: 5 });
     expect(free.markers).toEqual({ '@onset1': 'm2@00s04f' });
     expect(free.next).toContain('No steady beat');
+  });
+
+  it('reports sync: flagged events worst first, ambiguous ones, and what to do', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    const file = join(base, 'sync.json');
+    const event = (index: number, at: string, offsetMs: number | null, extra: Record<string, unknown> = {}) => ({
+      index,
+      kind: 'cut',
+      name: `cut${index}`,
+      frame: index * 30,
+      ms: index * 1000,
+      at,
+      frameMs: 33.333,
+      sound: offsetMs === null ? null : { ms: index * 1000 + offsetMs, onset: index, attackDb: -3, offsetMs, offsetFrames: Math.round((offsetMs / 33.333) * 100) / 100 },
+      ambiguous: false,
+      flagged: false,
+      ...extra,
+    });
+    await writeFile(
+      file,
+      JSON.stringify({
+        events: [
+          event(1, '01s00f', 0),
+          event(2, '02s00f', 66.7, { flagged: true, beat: { index: 3, ms: 2000, offsetMs: 0, offsetFrames: 0, onBeat: true } }),
+          event(3, '03s00f', -100, { flagged: true }),
+          event(4, '04s00f', 50, { ambiguous: true }),
+          event(5, '05s00f', null),
+        ],
+      }),
+    );
+    const finishWith = (summary: Record<string, unknown>) => (task: { taskId: string }) =>
+      setTimeout(() => engine.emit(task.taskId, { state: 'done', finishedAt: Date.now(), progress: { fraction: 1, message: null }, result: { summary, file, files: {} } }), 20);
+    engine.beforeStartAnswer = finishWith({ events: 5, measured: 3, flagged: 2, systematicOffsetMs: null });
+    const r = await call<Record<string, unknown>>('aulve_sync_report', { wait_seconds: 5 });
+    expect(r).toMatchObject({ kind: 'sync', media: 'm1', started_by: 'agent', state: 'done' });
+    expect(r.flagged).toEqual([
+      { at: 'm1@03s00f', event: 'cut3', sound_offset_frames: -3, sound_offset_ms: -100 },
+      { at: 'm1@02s00f', event: 'cut2', sound_offset_frames: 2, sound_offset_ms: 66.7, beat_offset_frames: 0 },
+    ]);
+    expect(r.ambiguous).toEqual(['m1@04s00f']);
+    expect(r.next).toContain('Move the picture event or its sound');
+
+    // One shift of the audio fixes everything: said so.
+    engine.beforeStartAnswer = finishWith({ events: 5, measured: 3, flagged: 2, systematicOffsetMs: 66.7 });
+    const shifted = await call<Record<string, unknown>>('aulve_sync_report', { media: 'm2', wait_seconds: 5 });
+    expect(shifted.next).toContain('shift the whole audio by -66.7 ms');
+    expect(engine.calls.filter((c) => c.method === 'task.start').map((c) => (c.params as { kind: string }).kind)).toEqual(['sync', 'sync']);
   });
 
   it('says when no project is open', async () => {

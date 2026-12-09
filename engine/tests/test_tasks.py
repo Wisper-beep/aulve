@@ -348,6 +348,115 @@ class _Sink(io.RawIOBase):
                 self._cond.wait(left)
 
 
+# -- needs: a kind that reads other kinds' results ---------------------------------------------------
+
+
+def _gated_kind(name: str, gate: threading.Event, version: int = 1, fail: bool = False) -> AnalysisKind:
+    def run(ctx: TaskContext, _path: Path, _params: dict[str, Any]) -> AnalysisOutput:
+        while not gate.wait(0.02):
+            ctx.check()
+        if fail:
+            raise AulveError("E_GATED", f"{name} failed", f"{name} hint")
+        return AnalysisOutput(summary={"name": name}, detail={"value": name.upper()})
+
+    return AnalysisKind(name, f"aulve.{name}/1", version, {}, run)
+
+
+def _reader_kind(seen: list[dict[str, str]], needs: tuple[str, ...] = ("a", "b")) -> AnalysisKind:
+    def run(ctx: TaskContext, _path: Path, _params: dict[str, Any]) -> AnalysisOutput:
+        values = {n: json.loads(p.read_text(encoding="utf-8"))["value"] for n, p in ctx.inputs.items()}
+        seen.append(values)
+        return AnalysisOutput(summary={"read": values})
+
+    return AnalysisKind("reader", "aulve.reader/1", 1, {}, run, needs=needs)
+
+
+def test_needs_run_first_and_their_results_are_passed_on(media: Path, tmp_path: Path) -> None:
+    rec, gate, seen = Recorder(), threading.Event(), []
+    # One worker: the waiting task must not hold it while what it needs is queued behind it.
+    runner = _runner(rec, _gated_kind("a", gate), _gated_kind("b", gate), _reader_kind(seen), workers=1)
+    try:
+        snap = runner.start("reader", str(media), str(tmp_path), meta={"media": "m1"})
+        assert snap["state"] == "queued" and "waiting for a, b" in snap["progress"]["message"]
+        needs = {u["kind"]: u for u in rec.updates if u["kind"] in ("a", "b")}
+        assert set(needs) == {"a", "b"} and all(u["meta"] == {"media": "m1"} for u in needs.values())
+        # The same request joins the waiting task.
+        assert runner.start("reader", str(media), str(tmp_path))["taskId"] == snap["taskId"]
+        gate.set()
+        final = rec.final(snap["taskId"])
+        assert final["state"] == "done" and final["result"]["summary"]["read"] == {"a": "A", "b": "B"}
+        assert seen == [{"a": "A", "b": "B"}]
+        stored = json.loads(Path(final["result"]["file"]).read_text(encoding="utf-8"))
+        assert stored["needs"] == {"a": 1, "b": 1}
+    finally:
+        runner.shutdown()
+
+    # From the cache next time, while the needs are unchanged...
+    runner = _runner(rec, _gated_kind("a", gate), _gated_kind("b", gate), _reader_kind(seen))
+    try:
+        again = runner.start("reader", str(media), str(tmp_path))
+        assert again["state"] == "done" and again["cached"]
+    finally:
+        runner.shutdown()
+    # ... and again when one of them changes (its own result is rebuilt too).
+    runner = _runner(rec, _gated_kind("a", gate, version=2), _gated_kind("b", gate), _reader_kind(seen))
+    try:
+        rebuilt = rec.final(runner.start("reader", str(media), str(tmp_path))["taskId"])
+        assert rebuilt["state"] == "done" and not rebuilt["cached"] and len(seen) == 2, rebuilt.get("error")
+    finally:
+        runner.shutdown()
+
+
+def test_a_failed_need_fails_the_task(media: Path, tmp_path: Path) -> None:
+    rec, gate, seen = Recorder(), threading.Event(), []
+    gate.set()
+    runner = _runner(rec, _gated_kind("a", gate), _gated_kind("b", gate, fail=True), _reader_kind(seen))
+    try:
+        final = rec.final(runner.start("reader", str(media), str(tmp_path))["taskId"])
+        assert final["state"] == "failed" and seen == []
+        err = final["error"]
+        assert err["code"] == "E_TASK_NEEDS" and "b failed" in err["message"] and err["hint"] == "b hint"
+        assert err["needs"]["kind"] == "b" and err["needs"]["error"]["code"] == "E_GATED"
+    finally:
+        runner.shutdown()
+
+
+def test_cancelling_a_waiting_task_leaves_its_needs_running(media: Path, tmp_path: Path) -> None:
+    rec, gate, seen = Recorder(), threading.Event(), []
+    runner = _runner(rec, _gated_kind("a", gate), _reader_kind(seen, needs=("a",)))
+    try:
+        snap = runner.start("reader", str(media), str(tmp_path))
+        need = next(u for u in rec.updates if u["kind"] == "a")
+        assert runner.cancel(snap["taskId"])["state"] == "cancelled"
+        gate.set()
+        assert rec.final(need["taskId"])["state"] == "done"
+        assert runner.status(snap["taskId"])["state"] == "cancelled" and seen == []
+        # A cancelled need fails the tasks waiting for it.
+        gate.clear()
+        runner2 = _runner(rec, _gated_kind("a", gate, version=3), _reader_kind(seen, needs=("a",)))
+        try:
+            waiting = runner2.start("reader", str(media), str(tmp_path))
+            need2 = next(u for u in reversed(rec.updates) if u["kind"] == "a" and u["state"] != "done")
+            runner2.cancel(need2["taskId"])
+            final = rec.final(waiting["taskId"])
+            assert final["state"] == "failed" and "was cancelled" in final["error"]["message"]
+        finally:
+            gate.set()
+            runner2.shutdown()
+    finally:
+        runner.shutdown()
+
+
+def test_unknown_need(media: Path, tmp_path: Path) -> None:
+    runner = _runner(Recorder(), _reader_kind([], needs=("missing",)))
+    try:
+        with pytest.raises(AulveError) as e:
+            runner.start("reader", str(media), str(tmp_path))
+        assert e.value.code == "E_TASK_UNKNOWN_KIND"
+    finally:
+        runner.shutdown()
+
+
 def test_result_files_are_strict_json(media: Path, tmp_path: Path) -> None:
     """NaN and infinities are written as null: JSON has no such values and the app's parser refuses them."""
     rec = Recorder()

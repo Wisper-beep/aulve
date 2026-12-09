@@ -105,6 +105,8 @@ class Rhythm:
     bar_beats: list[int]  # indices into beats
     envelope: np.ndarray  # onset strength per frame (librosa's mean envelope), frame t at t * HOP_S
     mel_db: np.ndarray = field(repr=False)
+    #: Per onset: level of the sound that starts there (attack_db), dBFS.
+    onset_db: list[float] = field(default_factory=list)
 
 
 def _trailing_max(x: np.ndarray, width: int) -> np.ndarray:
@@ -321,10 +323,47 @@ def analyze_signal(
         return max(0.0, t - shift)
 
     found.onsets = [(back(t), s) for t, s in found.onsets]
+    found.onset_db = attack_db(np.asarray(y, np.float32), [t for t, _ in found.onsets])
     found.beats = [(back(t), s, snapped) for t, s, snapped in found.beats]
     found.envelope = found.envelope[lead // rhythm.HOP :]
     found.mel_db = found.mel_db[:, lead // rhythm.HOP :]
     return found
+
+
+#: attack_db: the sound after an onset is measured over this long, in windows of ATTACK_WINDOW_S.
+ATTACK_S = 0.06
+ATTACK_WINDOW_S = 0.01
+#: ... and what was already sounding over this long before it (ending ATTACK_GAP_S before it).
+BEFORE_S = 0.05
+ATTACK_GAP_S = 0.005
+ATTACK_FLOOR_DB = -90.0
+
+
+def attack_db(y: np.ndarray, times: list[float], sr: int = SR) -> list[float]:
+    """How loud the sound that starts at each time is, in dBFS (a full-scale sine reads 0).
+
+    The loudest 10 ms of power in the 60 ms after the onset, minus the mean power of the 50 ms before
+    it: the sound added there, so a hi-hat over a held pad reads quiet and a kick reads loud. The onset
+    strength from the envelope does not say this (a quiet click after silence can score higher than a
+    loud one after another sound), and the sync report needs it to tell the hit from the notes around it.
+    """
+    power = np.asarray(y, np.float64) ** 2
+    cum = np.concatenate([[0.0], np.cumsum(power)])
+    win = max(1, int(ATTACK_WINDOW_S * sr))
+    out: list[float] = []
+    for t in times:
+        a = int(round(t * sr))
+        b = min(len(power), a + int(ATTACK_S * sr))
+        if b - a < win:
+            out.append(ATTACK_FLOOR_DB)
+            continue
+        sums = cum[a + win : b + 1] - cum[a : b + 1 - win]
+        after = float(sums.max()) / win
+        lo, hi = max(0, a - int(BEFORE_S * sr)), max(0, a - int(ATTACK_GAP_S * sr))
+        before = float((cum[hi] - cum[lo]) / (hi - lo)) if hi > lo else 0.0
+        added = after - before
+        out.append(round(max(ATTACK_FLOOR_DB, 10 * np.log10(added * 2)) if added > 0 else ATTACK_FLOOR_DB, 1))
+    return out
 
 
 def _cap_start(env: np.ndarray) -> np.ndarray:
@@ -611,7 +650,10 @@ def _run(ctx: TaskContext, path: Path, params: dict[str, Any]) -> AnalysisOutput
             out.update(frame=frame, at=format_frame(timeline, frame))
         return out
 
-    onsets = [{**place(t), "strength": round(s, 3)} for t, s in found.onsets]
+    onsets = [
+        {**place(t), "strength": round(s, 3), "attackDb": db}
+        for (t, s), db in zip(found.onsets, found.onset_db, strict=True)
+    ]
     beats = [
         {"index": k + 1, **place(t), "strength": round(s, 3), "snapped": snapped}
         for k, (t, s, snapped) in enumerate(found.beats)
@@ -669,7 +711,9 @@ def _run(ctx: TaskContext, path: Path, params: dict[str, Any]) -> AnalysisOutput
             "hop": rhythm.HOP,
             "frameMs": round(HOP_S * 1000, 3),
             "about": "onset envelope, onset picking, tempo and beat tracking ported from librosa 1.0.1 (ISC); "
-            "onset and beat times refined in the waveform; BPM from the median beat interval",
+            "onset and beat times refined in the waveform; BPM from a line fitted to the beat times; "
+            "onset strength is the envelope at the onset (0-1), attackDb the level of the sound added there "
+            "(dBFS: loudest 10 ms of the 60 ms after it, minus what sounded before)",
         },
         "tempo": found.tempo,
         "beats": beats,
@@ -707,7 +751,7 @@ KIND = register(
     AnalysisKind(
         name="audio",
         schema=SCHEMA,
-        version=2,
+        version=3,
         defaults=DEFAULTS,
         run=_run,
         validate=_validate,

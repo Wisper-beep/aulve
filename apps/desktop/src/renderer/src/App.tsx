@@ -77,6 +77,7 @@ import type {
   AudioResult,
   ScanResult,
   Selection,
+  SyncResult,
   Settings,
   UiState,
 } from '../../shared/api';
@@ -221,21 +222,23 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const fingerprint = active?.ref.fingerprint;
   const { result: scan, task: scanTask, setTask: setScanTask } = useAnalysis<ScanResult>('scan', project?.dir, activeId, fingerprint);
   const { result: audio, task: audioTask, setTask: setAudioTask } = useAnalysis<AudioResult>('audio', project?.dir, activeId, fingerprint);
+  const { result: sync, task: syncTask, setTask: setSyncTask } = useAnalysis<SyncResult>('sync', project?.dir, activeId, fingerprint);
   const [scanShown, setScanShown] = useState(true);
   const [audioShown, setAudioShown] = useState(true);
+  const [syncShown, setSyncShown] = useState(true);
   const scanRef = useRef(scan);
   scanRef.current = scan;
   const audioRef = useRef(audio);
   audioRef.current = audio;
   const startAnalysis = useCallback(
-    async (kind: 'scan' | 'audio') => {
+    async (kind: 'scan' | 'audio' | 'sync') => {
       if (!activeId) return;
       const r = await api.analysis.start({ media: activeId, kind });
       if (!r.ok) return setNotice(errorNotice(t, r.error));
-      (kind === 'scan' ? setScanShown : setAudioShown)(true);
-      if (r.value.state === 'queued' || r.value.state === 'running') (kind === 'scan' ? setScanTask : setAudioTask)(r.value);
+      ({ scan: setScanShown, audio: setAudioShown, sync: setSyncShown })[kind](true);
+      if (r.value.state === 'queued' || r.value.state === 'running') ({ scan: setScanTask, audio: setAudioTask, sync: setSyncTask })[kind](r.value);
     },
-    [activeId, t, setScanTask, setAudioTask],
+    [activeId, t, setScanTask, setAudioTask, setSyncTask],
   );
 
   // Briefs of the project, reloaded whenever a brief file changes.
@@ -856,6 +859,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     audioShown={audioShown}
                     onAudio={active.summary?.hasAudio ? () => void startAnalysis('audio') : undefined}
                     onToggleAudio={() => setAudioShown((v) => !v)}
+                    sync={active.summary?.hasAudio && active.summary.hasVideo ? sync : null}
+                    syncTask={syncTask}
+                    syncShown={syncShown}
+                    onSync={active.summary?.hasAudio && active.summary.hasVideo ? () => void startAnalysis('sync') : undefined}
+                    onToggleSync={() => setSyncShown((v) => !v)}
                   />
                 ) : (
                   <section className={styles.pane}>

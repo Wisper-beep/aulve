@@ -12,12 +12,12 @@
  * frame-based, while wavesurfer's model is time-based.
  */
 import { Button, Caption1, Spinner, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, MusicNote220Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
+import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, MusicNote220Regular, Pulse20Regular, ZoomIn20Regular, ZoomOut20Regular } from '@fluentui/react-icons';
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection } from '../../../shared/api';
+import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection, SyncEvent, SyncResult } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
-import { useI18n } from '../i18n';
+import { type Translate, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 import { ACCENT } from '../theme';
 import { INTERP_COLOR } from './Interpretation';
@@ -32,6 +32,9 @@ const SCAN_LANE = 18;
 const MIN_LABEL_GAP = 96;
 const SCAN_COLORS = { dissolve: '#3fb6a8', fade: '#101010', flash: '#ffffff', peak: '#e8b931' };
 const AUDIO_COLORS = { beat: '#ffffff', bar: '#ffffff', onset: '#3fb6a8' };
+/** Sync lane between the scan lane and the waveform, while a sync report is shown. */
+const SYNC_LANE = 12;
+const SYNC_COLORS = { ok: '#5cc879', off: '#ff6b6b', unsure: '#9aa0a6' };
 /** Clicks and selection ends within this many pixels of a cut, bar, beat or onset land on it. */
 const SNAP_PX = 6;
 
@@ -75,6 +78,26 @@ export interface TimelineProps {
   /** Absent for media without audio. */
   onAudio?: () => void;
   onToggleAudio?: () => void;
+  /** The media's sync report (default parameters), once there is one. */
+  sync?: SyncResult | null;
+  syncTask?: AnalysisTask | null;
+  syncShown?: boolean;
+  /** Absent for media without picture or sound. */
+  onSync?: () => void;
+  onToggleSync?: () => void;
+}
+
+/** How a sync event reads: its offset (or why there is none), and its beat. */
+export function syncText(ev: SyncEvent, t: Translate): string {
+  const fmt = (v: number) => (Math.round(Math.abs(v) * 10) / 10).toString();
+  const signed = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmt(v)}`;
+  let text: string;
+  if (!ev.sound) text = t('timeline.syncNoSound');
+  else if (ev.ambiguous) text = t('timeline.syncAmbiguous');
+  else if (Math.abs(ev.sound.offsetFrames) < 0.05) text = t('timeline.syncOnTime');
+  else text = t(ev.sound.offsetMs > 0 ? 'timeline.syncLate' : 'timeline.syncEarly', { frames: fmt(ev.sound.offsetFrames), ms: signed(ev.sound.offsetMs) });
+  if (ev.beat) text += ` · ${t('timeline.syncBeat', { frames: signed(ev.beat.offsetFrames) })}`;
+  return text;
 }
 
 /** A clickable event of the scan lane, named as in frame addresses (@cut2). */
@@ -179,6 +202,11 @@ export function TimelineView({
   audioShown = true,
   onAudio,
   onToggleAudio,
+  sync = null,
+  syncTask = null,
+  syncShown = true,
+  onSync,
+  onToggleSync,
 }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -201,9 +229,12 @@ export function TimelineView({
   const sounds = useMemo(() => (audio ? audioEvents(audio) : []), [audio]);
   const [audioHover, setAudioHover] = useState<{ event: AudioEvent; x: number } | null>(null);
   const [snap, setSnap] = useState<SnapTarget | null>(null);
+  const showSync = sync !== null && syncShown;
+  const [syncHover, setSyncHover] = useState<{ event: SyncEvent; x: number } | null>(null);
   const interpTop = RULER + LANE;
   const scanTop = interpTop + (interpretation.length > 0 ? INTERP_LANE : 0);
-  const waveTop = scanTop + (showScan ? SCAN_LANE : 0) + 4;
+  const syncTop = scanTop + (showScan ? SCAN_LANE : 0);
+  const waveTop = syncTop + (showSync ? SYNC_LANE : 0) + 4;
   const snapTargets = useMemo(() => {
     const out: SnapTarget[] = [];
     if (scan && showScan) scan.cuts.forEach((c, i) => out.push({ name: `cut${i + 1}`, frame: c.frame, rank: 0 }));
@@ -462,6 +493,38 @@ export function TimelineView({
       }
     }
 
+    // Sync lane: each picture event as a tick, a line to the sound that goes with it and a dot on
+    // that sound (green in time, red flagged, grey dashed when unclear; a grey tick alone: no sound).
+    if (sync && showSync) {
+      const top = syncTop;
+      const mid = top + SYNC_LANE / 2;
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.2;
+      ctx.fillRect(0, top, width, SYNC_LANE);
+      ctx.globalAlpha = 1;
+      for (const ev of sync.events) {
+        const px = x(ev.ms / 1000);
+        const sx = ev.sound ? x(ev.sound.ms / 1000) : px;
+        if (Math.max(px, sx) < -8 || Math.min(px, sx) > width + 8) continue;
+        const hovered = syncHover?.event.index === ev.index;
+        const color = !ev.sound || ev.ambiguous ? SYNC_COLORS.unsure : ev.flagged ? SYNC_COLORS.off : SYNC_COLORS.ok;
+        ctx.fillStyle = color;
+        ctx.strokeStyle = color;
+        ctx.fillRect(Math.round(px) - (hovered ? 1 : 0), top + 1, hovered ? 3 : 2, SYNC_LANE - 2);
+        if (!ev.sound) continue;
+        ctx.lineWidth = hovered ? 2 : 1.5;
+        if (ev.ambiguous) ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(px, mid);
+        ctx.lineTo(sx, mid);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(sx, mid, hovered ? 3.5 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // Waveform.
     const waveH = height - waveTop - 4;
     const mid = waveTop + waveH / 2;
@@ -621,6 +684,26 @@ export function TimelineView({
       ctx.fillText(text, lx + 5, ly + 9);
     }
 
+    // The sync event under the pointer: name, address and offset, under the lane.
+    if (syncHover && showSync) {
+      const ev = syncHover.event;
+      ctx.font = `11px ${colors.font}`;
+      ctx.textBaseline = 'middle';
+      const text = `@${ev.name} · ${ev.at} · ${syncText(ev, t)}`;
+      const tw = ctx.measureText(text).width + 10;
+      const lx = Math.min(Math.max(syncHover.x - tw / 2, 2), width - tw - 2);
+      const ly = syncTop + SYNC_LANE + 3;
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.92;
+      ctx.fillRect(lx, ly, tw, 17);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 16);
+      ctx.fillStyle = colors.text;
+      ctx.fillText(text, lx + 5, ly + 9);
+    }
+
     // The scan event under the pointer: its marker name and address, under the lane.
     if (hover && showScan) {
       const ev = hover.event;
@@ -638,7 +721,7 @@ export function TimelineView({
       ctx.fillStyle = colors.text;
       ctx.fillText(text, lx + 5, ly + 9);
     }
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap]);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap, sync, showSync, syncHover, syncTop, t]);
 
   /** Scan event under a point of its lane: the nearest within a few pixels, the shortest on a tie. */
   const scanAt = (px: number): ScanEvent | null => {
@@ -659,6 +742,24 @@ export function TimelineView({
     return best;
   };
   const inScanLane = (py: number) => showScan && py >= scanTop && py < scanTop + SCAN_LANE;
+  const inSyncLane = (py: number) => showSync && py >= syncTop && py < syncTop + SYNC_LANE;
+  /** Sync event under a point of its lane: the nearest picture tick or sound dot (or the line between them). */
+  const syncAt = (px: number): SyncEvent | null => {
+    if (!sync) return null;
+    const xs = (s: number) => (s - view.scroll) * view.scale;
+    let best: SyncEvent | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const ev of sync.events) {
+      const a = xs(ev.ms / 1000);
+      const b = ev.sound ? xs(ev.sound.ms / 1000) : a;
+      const d = px < Math.min(a, b) ? Math.min(a, b) - px : px > Math.max(a, b) ? px - Math.max(a, b) : 0;
+      if (d <= 6 && d < bestD) {
+        best = ev;
+        bestD = d;
+      }
+    }
+    return best;
+  };
   const inWave = (py: number) => py >= waveTop;
 
   /** Beat, bar or onset under a point of the waveform: the nearest within a few pixels, bars first on a tie. */
@@ -765,6 +866,13 @@ export function TimelineView({
         return;
       }
     }
+    if (inSyncLane(py)) {
+      const hit = syncAt(px);
+      if (hit) {
+        onFrame(hit.frame);
+        return;
+      }
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const at = pick(px, e.altKey);
     drag.current = { anchor: at.frame, anchorSnapped: at.target !== null, x: px, moved: false, shift: e.shiftKey };
@@ -778,9 +886,11 @@ export function TimelineView({
       const py = e.clientY - rect.top;
       const hit = inScanLane(py) ? scanAt(px) : null;
       if (hit?.name !== hover?.event.name || (hit && Math.abs(px - (hover?.x ?? px)) > 40)) setHover(hit ? { event: hit, x: px } : null);
-      const sound = !hit && inWave(py) ? audioAt(px) : null;
+      const synced = inSyncLane(py) ? syncAt(px) : null;
+      if (synced?.index !== syncHover?.event.index || (synced && Math.abs(px - (syncHover?.x ?? px)) > 40)) setSyncHover(synced ? { event: synced, x: px } : null);
+      const sound = !hit && !synced && inWave(py) ? audioAt(px) : null;
       if (sound?.name !== audioHover?.event.name) setAudioHover(sound ? { event: sound, x: px } : null);
-      (e.currentTarget as HTMLElement).style.cursor = hit || sound ? 'pointer' : '';
+      (e.currentTarget as HTMLElement).style.cursor = hit || synced || sound ? 'pointer' : '';
       return;
     }
     if (!d.moved && Math.abs(px - d.x) < 4) return;
@@ -851,6 +961,7 @@ export function TimelineView({
         </Tooltip>
         {onScan && <ScanControl scan={scan} task={scanTask} shown={scanShown} onScan={onScan} onToggle={onToggleScan} />}
         {onAudio && <AudioControl audio={audio} task={audioTask} shown={audioShown} onAudio={onAudio} onToggle={onToggleAudio} />}
+        {onSync && <SyncControl sync={sync} task={syncTask} shown={syncShown} onSync={onSync} onToggle={onToggleSync} />}
         <span className={styles.spacer} />
         {sel ? (
           <>
@@ -877,6 +988,7 @@ export function TimelineView({
         onPointerLeave={() => {
           setHover(null);
           setAudioHover(null);
+          setSyncHover(null);
         }}
         data-testid="timeline"
         data-scale={view.scale}
@@ -894,6 +1006,10 @@ export function TimelineView({
         data-audio-bars={audio ? audio.bars.flatMap((b) => (b.frame === undefined ? [] : [b.frame])).join(',') : ''}
         data-audio-hover={audioHover && showAudio ? audioHover.event.name : ''}
         data-snap={snap ? snap.name : ''}
+        data-sync-shown={showSync ? 'true' : 'false'}
+        data-sync-top={showSync ? syncTop : ''}
+        data-sync-events={sync ? sync.events.map((ev) => `${ev.frame}:${ev.sound ? (ev.ambiguous ? '?' : ev.sound.offsetFrames) : '-'}`).join(',') : ''}
+        data-sync-hover={syncHover && showSync ? syncHover.event.name : ''}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>
@@ -974,6 +1090,63 @@ function AudioControl({ audio, task, shown, onAudio, onToggle }: { audio: AudioR
     <Tooltip content={`${details}${reason} · ${t(shown ? 'timeline.audioHide' : 'timeline.audioShow')}`} relationship="description">
       <ToggleButton size="small" appearance="subtle" checked={shown} className={styles.scanButton} icon={<MusicNote220Regular />} onClick={onToggle} data-testid="audio-button" data-state="done" data-bpm={bpm ?? ''}>
         {bpm === null ? t('timeline.audioNoBeat') : t('timeline.audioBpm', { bpm: String(Math.round(bpm * 10) / 10) })}
+      </ToggleButton>
+    </Tooltip>
+  );
+}
+
+/** Start the sync report (it runs the scan and audio analysis first when needed), then show or hide its lane. */
+function SyncControl({ sync, task, shown, onSync, onToggle }: { sync: SyncResult | null; task: AnalysisTask | null; shown: boolean; onSync: () => void; onToggle?: () => void }) {
+  const styles = useStyles();
+  const { t } = useI18n();
+  if (task) {
+    const pct = task.state === 'running' && task.progress.fraction !== null ? Math.round(task.progress.fraction * 100) : null;
+    return (
+      <Button size="small" appearance="subtle" disabled className={styles.scanButton} icon={<Spinner size="extra-tiny" />} data-testid="sync-button" data-state="running">
+        {pct === null ? t('timeline.syncWaiting') : t('timeline.syncRunning', { pct: String(pct) })}
+      </Button>
+    );
+  }
+  if (!sync) {
+    return (
+      <Tooltip content={t('timeline.syncHint')} relationship="description">
+        <Button size="small" appearance="subtle" className={styles.scanButton} icon={<Pulse20Regular />} onClick={onSync} data-testid="sync-button" data-state="none">
+          {t('timeline.sync')}
+        </Button>
+      </Tooltip>
+    );
+  }
+  const s = sync.summary;
+  const ms = (v: number) => String(Math.round(Math.abs(v)));
+  const label =
+    s.systematicOffsetMs !== null
+      ? t(s.systematicOffsetMs > 0 ? 'timeline.syncLateAll' : 'timeline.syncEarlyAll', { ms: ms(s.systematicOffsetMs) })
+      : s.flagged > 0
+        ? t('timeline.syncOff', { n: String(s.flagged) })
+        : s.measured > 0
+          ? t('timeline.syncInSync')
+          : t('timeline.syncNothing');
+  const parts = [t('timeline.syncDetails', { events: String(s.events), measured: String(s.measured), ambiguous: String(s.ambiguous), unmatched: String(s.unmatched) })];
+  if (s.measured > 0) parts.push(t('timeline.syncStats', { median: String(s.medianOffsetFrames ?? 0), worst: String(s.maxAbsOffsetFrames ?? 0), at: s.worst ?? '' }));
+  if (s.systematicOffsetMs !== null) parts.push(t('timeline.syncFixAll', { ms: `${s.systematicOffsetMs > 0 ? '−' : '+'}${ms(s.systematicOffsetMs)}` }));
+  const cuts = sync.events.filter((e) => e.kind === 'cut').length;
+  if (s.cutsOnBeat !== null && cuts > 0) parts.push(t('timeline.syncOnBeat', { n: String(s.cutsOnBeat), total: String(cuts) }));
+  parts.push(t('timeline.syncRule'), t(shown ? 'timeline.syncHide' : 'timeline.syncShow'));
+  return (
+    <Tooltip content={parts.join(' · ')} relationship="description">
+      <ToggleButton
+        size="small"
+        appearance="subtle"
+        checked={shown}
+        className={styles.scanButton}
+        icon={<Pulse20Regular />}
+        onClick={onToggle}
+        data-testid="sync-button"
+        data-state="done"
+        data-flagged={s.flagged}
+        data-systematic={s.systematicOffsetMs ?? ''}
+      >
+        {label}
       </ToggleButton>
     </Tooltip>
   );
