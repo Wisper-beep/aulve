@@ -87,6 +87,14 @@ def test_onsets_of_quiet_clicks(clip_set: tuple[Path, dict[str, dict[str, Any]]]
     _match([o["ms"] for o in res["onsets"]], [o["ms"] for o in truth["onsets"]], truth["audioToleranceMs"])
 
 
+def test_result_files_are_strict_json_with_silence(results: dict[str, Any]) -> None:
+    """The sync clips are mostly silence: the filter's "nan" blocks read as the floor, not NaN."""
+    for name in SYNC_CLIPS:
+        loud = results[name]["loudness"]
+        for key in ("momentary", "shortTerm"):
+            assert all(isinstance(v, float) and v >= audio.LOUDNESS_FLOOR for v in loud[key]), (name, key)
+
+
 @pytest.mark.parametrize("name", BEAT_CLIPS)
 def test_tempo_beats_and_bars(
     clip_set: tuple[Path, dict[str, dict[str, Any]]], results: dict[str, Any], name: str

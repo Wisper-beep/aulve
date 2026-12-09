@@ -422,9 +422,14 @@ def _r128(frame: av.AudioFrame) -> dict[str, float]:
     ):
         if key in md:
             try:
-                out[name] = float(md[key])
+                value = float(md[key])
             except ValueError:
-                pass
+                continue
+            if math.isnan(value):  # the filter says "nan" for blocks of silence
+                if name not in ("M", "S"):
+                    continue
+                value = -math.inf  # shown at the floor, and the series keeps one value per step
+            out[name] = value
     return out
 
 
@@ -702,7 +707,7 @@ KIND = register(
     AnalysisKind(
         name="audio",
         schema=SCHEMA,
-        version=1,
+        version=2,
         defaults=DEFAULTS,
         run=_run,
         validate=_validate,

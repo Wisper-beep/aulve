@@ -10,6 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -176,9 +179,24 @@ def frame_timeline(path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def _write_json(path: Path, data: Any) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+@contextmanager
+def _folder_lock(folder: Path) -> Iterator[None]:
+    """One writer per cache folder at a time: analyses of the same media run in parallel (scan and
+    audio both need the probe), and on Windows a file cannot be replaced while another thread has it open."""
+    key = os.path.normcase(os.path.abspath(folder))
+    with _locks_guard:
+        lock = _locks.setdefault(key, threading.Lock())
+    with lock:
+        yield
 
 
 def _read_cached(path: Path, schema: str, fp: str) -> dict[str, Any] | None:
@@ -199,6 +217,11 @@ def analyze_basic(path: str | os.PathLike[str], out_dir: str | os.PathLike[str])
     """Probe + frame timeline, cached in ``out_dir/<fingerprint>/``. Returns a summary and file paths."""
     fp = fingerprint(path)
     folder = Path(out_dir) / fp
+    with _folder_lock(folder):
+        return _analyze_basic(path, fp, folder)
+
+
+def _analyze_basic(path: str | os.PathLike[str], fp: str, folder: Path) -> dict[str, Any]:
     probe_file = folder / "probe.json"
     timeline_file = folder / "timeline.json"
 
@@ -323,6 +346,11 @@ def analyze_peaks(path: str | os.PathLike[str], out_dir: str | os.PathLike[str])
     """Waveform peaks cached in ``out_dir/<fingerprint>/peaks.json`` + ``peaks.bin``."""
     fp = fingerprint(path)
     folder = Path(out_dir) / fp
+    with _folder_lock(folder):
+        return _analyze_peaks(path, fp, folder)
+
+
+def _analyze_peaks(path: str | os.PathLike[str], fp: str, folder: Path) -> dict[str, Any]:
     header_file = folder / "peaks.json"
     data_file = folder / "peaks.bin"
     cached = _read_cached(header_file, PEAKS_SCHEMA, fp)
@@ -337,7 +365,7 @@ def analyze_peaks(path: str | os.PathLike[str], out_dir: str | os.PathLike[str])
         "file": data_file.name,
     }
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = data_file.with_name(f"{data_file.name}.{os.getpid()}.tmp")
+    tmp = data_file.with_name(f"{data_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, data_file)
     _write_json(header_file, header)

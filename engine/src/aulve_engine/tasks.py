@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import shutil
@@ -129,10 +130,29 @@ def result_name(kind: AnalysisKind, params: Mapping[str, Any]) -> str:
     return f"{kind.name}-{digest}.json"
 
 
+def _finite(value: Any) -> Any:
+    """NaN and infinities as null, everywhere in the value."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _dumps(data: Any) -> str:
+    """Strict JSON: Python writes NaN and Infinity, which JSON (and the app's parser) does not allow."""
+    try:
+        return json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(data), ensure_ascii=False, indent=1, allow_nan=False)
+
+
 def _write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    tmp.write_text(_dumps(data) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 

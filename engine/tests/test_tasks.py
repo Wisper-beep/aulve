@@ -346,3 +346,24 @@ class _Sink(io.RawIOBase):
                 if left <= 0:
                     raise AssertionError(f"no matching message: {self.messages()[-3:]}")
                 self._cond.wait(left)
+
+
+def test_result_files_are_strict_json(media: Path, tmp_path: Path) -> None:
+    """NaN and infinities are written as null: JSON has no such values and the app's parser refuses them."""
+    rec = Recorder()
+
+    def odd(_ctx: TaskContext, _path: Path, _params: dict[str, Any]) -> AnalysisOutput:
+        return AnalysisOutput(summary={"x": float("nan")}, detail={"series": [1.5, float("inf"), -float("inf")]})
+
+    runner = _runner(rec, AnalysisKind("odd", "aulve.odd/1", 1, {}, odd))
+    try:
+        final = rec.final(runner.start("odd", str(media), str(tmp_path))["taskId"])
+        text = Path(final["result"]["file"]).read_text(encoding="utf-8")
+
+        def refuse(name: str) -> None:
+            raise AssertionError(f"{name} in the result file")
+
+        data = json.loads(text, parse_constant=refuse)
+        assert data["summary"] == {"x": None} and data["series"] == [1.5, None, None]
+    finally:
+        runner.shutdown()
