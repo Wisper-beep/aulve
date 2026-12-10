@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -103,7 +104,7 @@ def test_runs_in_the_background_and_writes_summary_then_detail(media: Path, tmp_
     assert rec.states(started["taskId"])[-2:] == ["running", "done"]
 
     file = Path(done["result"]["file"])
-    assert file.name == "count.json" and file.parent.parent == out
+    assert file.name == "count.v1.json" and file.parent.parent == out
     data = json.loads(file.read_text(encoding="utf-8"))
     keys = list(data)
     assert keys.index("summary") < keys.index("items")  # summary first, detail after
@@ -121,18 +122,22 @@ def test_repeat_request_comes_from_the_cache(media: Path, tmp_path: Path) -> Non
     assert again["result"] == first["result"]
     assert len(calls) == 1
 
-    # Other parameters: another file; defaults: <kind>.json.
+    # Other parameters: another file (<kind>-<hash>.v<version>.json); defaults: <kind>.v<version>.json.
     other = rec.final(runner.start("count", str(media), str(tmp_path), {"n": 4, "ratio": 1})["taskId"])
-    assert Path(other["result"]["file"]).name.startswith("count-")
+    assert re.fullmatch(r"count-[0-9a-f]{10}\.v1\.json", Path(other["result"]["file"]).name)
     assert Path(other["result"]["file"]) != Path(first["result"]["file"])
     assert len(calls) == 2
 
 
 def test_cache_is_rebuilt_when_the_kind_changes_or_a_file_is_missing(media: Path, tmp_path: Path) -> None:
     rec, calls = Recorder(), []
-    rec.final(_runner(rec, _counting_kind(calls)).start("count", str(media), str(tmp_path))["taskId"])
+    old = rec.final(_runner(rec, _counting_kind(calls)).start("count", str(media), str(tmp_path))["taskId"])
     newer = _runner(rec, _counting_kind(calls, version=2))
-    assert rec.final(newer.start("count", str(media), str(tmp_path))["taskId"])["cached"] is False
+    fresh = rec.final(newer.start("count", str(media), str(tmp_path))["taskId"])
+    assert fresh["cached"] is False
+    # The new version is a new file; the old one stays as it was (a brief may refer to it).
+    assert Path(fresh["result"]["file"]).name == "count.v2.json"
+    assert Path(old["result"]["file"]).name == "count.v1.json" and Path(old["result"]["file"]).is_file()
     done = newer.start("count", str(media), str(tmp_path))
     assert done["cached"] is True
     Path(done["result"]["files"]["sheet"]).unlink()
@@ -388,6 +393,8 @@ def test_needs_run_first_and_their_results_are_passed_on(media: Path, tmp_path: 
         assert seen == [{"a": "A", "b": "B"}]
         stored = json.loads(Path(final["result"]["file"]).read_text(encoding="utf-8"))
         assert stored["needs"] == {"a": 1, "b": 1}
+        # The versions it was made from are in its name too.
+        assert Path(final["result"]["file"]).name == "reader.v1.a1.b1.json"
     finally:
         runner.shutdown()
 
@@ -403,6 +410,8 @@ def test_needs_run_first_and_their_results_are_passed_on(media: Path, tmp_path: 
     try:
         rebuilt = rec.final(runner.start("reader", str(media), str(tmp_path))["taskId"])
         assert rebuilt["state"] == "done" and not rebuilt["cached"] and len(seen) == 2, rebuilt.get("error")
+        assert Path(rebuilt["result"]["file"]).name == "reader.v1.a2.b1.json"
+        assert Path(final["result"]["file"]).is_file()  # the earlier one is kept
     finally:
         runner.shutdown()
 

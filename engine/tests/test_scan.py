@@ -89,7 +89,7 @@ def test_times_and_addresses(
     assert resolve_address("@shot2", ctx).start == res["shots"][1]["start"]
     assert len(res["motion"]["values"]) == len(res["scores"]["values"]) == truth["frames"]
     # The result file starts with the summary, before the per-frame detail.
-    text = (Path(next(iter((folder / "analysis" / name).glob("*/scan.json"))))).read_text("utf-8")
+    text = (Path(next(iter((folder / "analysis" / name).glob("*/scan.v*.json"))))).read_text("utf-8")
     assert text.index('"summary"') < text.index('"cuts"') < text.index('"values"')
 
 

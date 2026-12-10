@@ -4,9 +4,12 @@ docs/01-DESIGN.md section 7, output conventions. Every analysis (scan, audio, fr
 ``AnalysisKind``. ``TaskRunner`` runs them on a small thread pool so the JSON-RPC loop stays free
 for quick requests, and reports each change as a ``task.update`` notification.
 
-- Cache: one JSON per (media content fingerprint, kind, parameters) in ``<outDir>/<fingerprint>/``,
-  named ``<kind>.json`` for the default parameters and ``<kind>-<hash>.json`` otherwise. The file
-  holds the summary first and the detail after it. A repeat request returns it without running.
+- Cache: one JSON per (media content fingerprint, kind, parameters, versions) in
+  ``<outDir>/<fingerprint>/``, named by ``result_name``: ``<kind>`` for the default parameters or
+  ``<kind>-<hash>``, then the kind's version and the versions of the kinds it needs
+  (``scan.v1.json``, ``sync.v1.audio3.scan1.json``). The file holds the summary first and the
+  detail after it. A repeat request returns it without running; a new version writes a new file and
+  leaves the old one, which a brief may refer to.
 - The same request while one is queued or running joins that task instead of starting another.
 - Cancel: the task stops at its next ``ctx.progress()`` / ``ctx.check()``.
 - Resume: ``ctx.work_dir`` survives a cancel or failure (it is removed after success), so a kind
@@ -135,12 +138,18 @@ def normalize_params(kind: AnalysisKind, given: Mapping[str, Any] | None) -> dic
     return params
 
 
-def result_name(kind: AnalysisKind, params: Mapping[str, Any]) -> str:
-    """``<kind>.json`` for the default parameters, ``<kind>-<hash>.json`` otherwise."""
-    if _canonical(params) == _canonical(kind.defaults):
-        return f"{kind.name}.json"
-    digest = hashlib.blake2b(_canonical(params).encode(), digest_size=5).hexdigest()
-    return f"{kind.name}-{digest}.json"
+def result_name(kind: AnalysisKind, params: Mapping[str, Any], needs: Mapping[str, int] | None = None) -> str:
+    """The cache file of a request: ``<kind>`` for the default parameters or ``<kind>-<hash>``, then the
+    kind's version and the versions of the kinds it was made from, e.g. ``scan.v1.json``,
+    ``frames-3f2a9c01de.v1.scan1.json``, ``sync.v1.audio3.scan1.json``.
+
+    A new version writes a new file and leaves the old one: a brief that refers to a result keeps
+    reading the version it was sent with (docs/01-DESIGN.md section 7)."""
+    stem = kind.name
+    if _canonical(params) != _canonical(kind.defaults):
+        stem += "-" + hashlib.blake2b(_canonical(params).encode(), digest_size=5).hexdigest()
+    tag = f"v{kind.version}" + "".join(f".{name}{version}" for name, version in sorted((needs or {}).items()))
+    return f"{stem}.{tag}.json"
 
 
 def _finite(value: Any) -> Any:
@@ -338,12 +347,12 @@ class TaskRunner:
             )
         fp = fingerprint(media)
         folder = Path(out_dir) / fp
-        result_path = folder / result_name(kind, merged)
         key = f"{Path(out_dir).resolve()}|{fp}|{kind.name}|{_canonical(merged)}"
         needs = kind.needs_for(merged)
         missing = [name for name in needs if name not in self._registry]
         if missing:
             raise AulveError("E_TASK_UNKNOWN_KIND", f"{kind.name} needs {', '.join(missing)}, which is not available")
+        result_path = folder / result_name(kind, merged, _needs_versions(needs, self._registry))
 
         with self._lock:
             running = self._active.get(key)

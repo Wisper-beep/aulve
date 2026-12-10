@@ -6,7 +6,7 @@
  * without Electron.
  */
 import { readFile } from 'node:fs/promises';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
   ANNOTATION_MARKS,
@@ -30,6 +30,7 @@ import {
 } from '@aulve/core';
 import { z } from 'zod';
 import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, SyncEvent, UiState } from '../../shared/api.js';
+import { analysisResourceFile, currentFileOf, listAnalysisResults, refStatus } from '../analysis/catalog.js';
 import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
@@ -70,6 +71,7 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_track follows a region you give (a box or a region annotation) and fits easing curves and springs to how it moves: measured values and fitted models, kept apart.',
   'aulve_compare compares an original with its replica (matched by time): where and when they differ, with pictures side by side.',
   'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
+  'aulve_list_analysis lists the results that already exist (one line each, with the file and its aulve://analysis/... resource). The "analysis" list of a brief attaches the results that existed when it was sent: read the summary first, the file or resource only for detail.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -89,7 +91,7 @@ const LAYOUT = {
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
   'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status and sent_at belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
   'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
-  'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and <kind>.json per analysis with the summary first, then the detail',
+  'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and one file per analysis request, <kind>[-<parameter hash>].v<version>[.<need><version>...].json (e.g. scan.v1.json, sync.v1.audio3.scan1.json), with the summary first, then the detail. A new version is a new file and the older one stays, so a brief keeps the results it was sent with; aulve_list_analysis names the current ones',
   '.aulve/': 'app cache; do not edit',
 };
 
@@ -188,7 +190,14 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     } catch (e) {
       interpretation = { rejected: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
     }
-    return { brief, path: briefPath(p.dir, brief.id), annotations, interpretation, guidance };
+    // The results attached when it was sent: still that file (ok), changed since, or gone; and a newer one if any.
+    const analysis = await Promise.all(
+      brief.analysis.map(async (ref) => {
+        const current = await currentFileOf(p, ref);
+        return { ...ref, status: await refStatus(p, ref), ...(current && current !== ref.file && { newer: current }) };
+      }),
+    );
+    return { brief: { ...brief, analysis }, path: briefPath(p.dir, brief.id), annotations, interpretation, guidance };
   };
 
   server.registerTool(
@@ -860,6 +869,66 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       } catch (e) {
         return errorResult(e);
       }
+    },
+  );
+
+  server.registerTool(
+    'aulve_list_analysis',
+    {
+      title: 'List analysis results',
+      description: [
+        'The analysis results that already exist for a media (or for every media when media is omitted), newest first: one line each, the frames it covers, its result file (relative to the project folder), its aulve://analysis/... resource (the same bytes as the file) and its images.',
+        'Read the line first; read the file or the resource only for detail. Nothing is started: run aulve_scan, aulve_audio, aulve_sync_report, aulve_frames, aulve_compare or aulve_track for what is missing.',
+      ].join(' '),
+      inputSchema: { media: z.string().optional().describe('Media id, e.g. "m1"; omitted: every media') },
+      annotations: READ,
+    },
+    ({ media }) =>
+      run(async () => {
+        const p = requireProject();
+        const id = media === undefined ? undefined : requireMedia(p, media);
+        const results = await listAnalysisResults(p, id);
+        return {
+          results: results.map((r) => ({
+            media: r.media,
+            kind: r.kind,
+            line: r.line,
+            ...(r.range && { range: `${r.media}@${r.range.at}` }),
+            ...(r.other && { replica: r.other }),
+            file: r.file,
+            uri: r.uri,
+            images: Object.values(r.images),
+            version: r.version,
+          })),
+          next: results.length
+            ? 'For detail read the file or uri of a result (the summary comes first in the file).'
+            : 'Nothing has been analysed yet: aulve_scan and aulve_audio are the usual first steps.',
+        };
+      }),
+  );
+
+  // The result files themselves, byte for byte: what an agent reads from the project folder.
+  server.registerResource(
+    'analysis',
+    new ResourceTemplate('aulve://analysis/{media}/{fingerprint}/{name}', {
+      list: async () => {
+        const p = b.project();
+        if (!p) return { resources: [] };
+        return {
+          resources: (await listAnalysisResults(p)).map((r) => ({ uri: r.uri, name: `${r.media} ${r.stem}`, description: r.line, mimeType: 'application/json' })),
+        };
+      },
+    }),
+    { title: 'Analysis result', description: 'An analysis result file (JSON, summary first) or one of its images, as stored in the project folder.' },
+    async (uri, vars) => {
+      const p = requireProject();
+      const one = (v: string | string[] | undefined) => decodeURIComponent(String(Array.isArray(v) ? v[0] : (v ?? '')));
+      const file = analysisResourceFile(p, one(vars.media), one(vars.fingerprint), one(vars.name));
+      const bytes = await readFile(file).catch(() => {
+        throw new AulveError('E_ANALYSIS_NOT_FOUND', `No analysis file ${uri.href}`, 'aulve_list_analysis lists the results and their uris.');
+      });
+      if (file.endsWith('.json')) return { contents: [{ uri: uri.href, mimeType: 'application/json', text: bytes.toString('utf8') }] };
+      return { contents: [{ uri: uri.href, mimeType: file.endsWith('.png') ? 'image/png' : 'image/jpeg', blob: bytes.toString('base64') }] };
     },
   );
 

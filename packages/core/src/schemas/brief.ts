@@ -53,6 +53,37 @@ export const BriefTargetSchema = z.looseObject({
   range: z.string().optional(),
 });
 
+/**
+ * An analysis result attached to a brief (docs/01-DESIGN.md section 6.3): a one-line summary, then
+ * where the result is, pinned to the version that existed when the brief was sent. Cache files carry
+ * their versions in their names (`scan.v1.json`), so a later analysis writes a new file and this one
+ * stays; `sha256` tells whether the file is still the one that was sent.
+ */
+export const AnalysisRefSchema = z.looseObject({
+  /** The analysis: scan, audio, sync, frames, compare, track. */
+  kind: z.string().regex(/^[a-z][a-z0-9.]*$/),
+  media: IdSchema,
+  /** The request it answers: the kind, plus a hash of its parameters when they are not the defaults. */
+  stem: z.string().min(1),
+  /** One line, written by Aulve when the brief was sent (scoped to the brief's range where it helps). */
+  summary: z.string().max(2000),
+  /** The frames it covers when not the whole media (canonical frame address). */
+  range: z.string().optional(),
+  /** The result file, relative to the project folder (forward slashes). */
+  file: z.string().min(1),
+  /** The same file through the MCP server. */
+  uri: z.string().min(1),
+  /** Images that come with it, relative to the project folder. */
+  images: z.array(z.string().min(1)).default([]),
+  fingerprint: z.string().min(1),
+  version: z.number().int().min(0),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type AnalysisRef = z.infer<typeof AnalysisRefSchema>;
+
+/** Analysis results to attach, by result file (relative to the project folder); Aulve pins them. */
+const analysisPicks = z.array(z.string().min(1).max(400)).max(50);
+
 export const PreferenceSchema = z.looseObject({
   choice: AnnotationIdSchema,
   chose: z.string().min(1),
@@ -87,8 +118,9 @@ export const BriefSchema = z
     keep: z.array(AnnotationIdSchema).max(500).default([]),
     preferences: z.array(PreferenceSchema).default([]),
     references: z.array(z.string().min(1)).default([]),
-    /** Paths of analysis artifacts (M2). */
-    analysis: z.looseObject({}).optional(),
+    /** Analysis results attached when the brief was sent: summary, then where the result is. */
+    // Older files may hold the placeholder object of earlier versions: read as none.
+    analysis: z.preprocess((v) => (Array.isArray(v) ? v : undefined), z.array(AnalysisRefSchema).max(50).default([])),
     /** Soft acceptance checks. */
     acceptance: lines.default([]),
     status: z.enum(BRIEF_STATUSES),
@@ -114,6 +146,8 @@ export const NewBriefSchema = z
     annotations: z.array(AnnotationIdSchema).max(500).default([]),
     keep: z.array(AnnotationIdSchema).max(500).default([]),
     references: z.array(z.string().min(1)).default([]),
+    /** Result files to attach (Aulve pins them and writes their summaries). */
+    analysis: analysisPicks.default([]),
     acceptance: lines.default([]),
   })
   .superRefine(checkLists);
@@ -131,6 +165,7 @@ export const BriefPatchSchema = z
     annotations: z.array(AnnotationIdSchema).max(500).optional(),
     keep: z.array(AnnotationIdSchema).max(500).optional(),
     references: z.array(z.string().min(1)).optional(),
+    analysis: analysisPicks.optional(),
     acceptance: lines.optional(),
     status: z.enum(BRIEF_STATUSES).optional(),
   })
@@ -190,6 +225,9 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
       '- 媒体文件路径在 aulve.json 的 media 列表里。',
       '- 标注在 annotations/<媒体id>.annotations.json，按 id 查找；geometry 是相对画面的 0–1 坐标，原点在左上角。',
       '- keep 里的标注是不能动的部分；focus 是用户关心的方面，avoid 是明确不要的方面；intent 是用户的原话。',
+      ...(brief.analysis.length
+        ? [`- analysis 附了 ${brief.analysis.length} 项发出时已有的分析结果（${[...new Set(brief.analysis.map((a) => a.kind))].join('、')}）：先看每项的 summary；要细节再读 file（相对项目文件夹，是发出时的那一版，sha256 可以核对）或它的 MCP 资源 uri，images 是配套的图。这些是测量结果，要不要按它改由需求决定。`]
+        : []),
       ...(o.mcpUrl ? [`- Aulve 的 MCP 服务正在运行（${o.mcpUrl}）。如果已连接，可以用 aulve_get_brief 读取需求包（附带引用的标注），用 aulve_get_selection 读取界面上当前的选区。`] : []),
       '',
       '动手之前，请先写回你的理解，等我确认后再修改：',
@@ -217,6 +255,9 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
     '- Media file paths are in the media list of aulve.json.',
     '- Annotations are in annotations/<media-id>.annotations.json, looked up by id; geometry is normalized to the picture (0-1, origin top-left).',
     '- Annotations listed in keep must not change; focus is what the person cares about, avoid what they do not want; intent is in their own words.',
+    ...(brief.analysis.length
+      ? [`- analysis attaches ${brief.analysis.length} analysis result(s) that existed when the brief was sent (${[...new Set(brief.analysis.map((a) => a.kind))].join(', ')}): read each summary first; for detail read its file (relative to the project folder, the version sent; sha256 lets you check it) or its MCP resource uri; images are the pictures that come with it. They are measurements: whether to act on them is up to the brief.`]
+      : []),
     ...(o.mcpUrl ? [`- The Aulve MCP server is running (${o.mcpUrl}). If you are connected, aulve_get_brief reads the brief with the annotations it refers to, and aulve_get_selection reads what is selected in the app.`] : []),
     '',
     'Before changing anything, write your understanding back and wait for my confirmation before making changes:',

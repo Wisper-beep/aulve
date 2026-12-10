@@ -58,6 +58,7 @@ import {
   interpretationFileName,
 } from '@aulve/core';
 import type {
+  AnalysisResultInfo,
   AnalysisTask,
   Brief,
   BriefListing,
@@ -97,7 +98,8 @@ import { Preview } from './components/Preview';
 import { ResizeHandle, useLayoutSizes } from './components/ResizeHandle';
 import { UrlImportDialog } from './components/UrlImport';
 import logoUrl from './assets/logo.png';
-import { type InterpMark, TimelineView } from './components/Timeline';
+import { type InterpMark, TimelineView, type TrackSpan } from './components/Timeline';
+import { AnalysisPanel, type LaneKind } from './components/AnalysisPanel';
 import { Welcome } from './components/Welcome';
 import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
 import { LocalEdits } from './local-edits';
@@ -229,6 +231,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [scanShown, setScanShown] = useState(true);
   const [audioShown, setAudioShown] = useState(true);
   const [syncShown, setSyncShown] = useState(true);
+  const [trackShown, setTrackShown] = useState(true);
   const scanRef = useRef(scan);
   scanRef.current = scan;
   const audioRef = useRef(audio);
@@ -273,6 +276,68 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     void api.analysis.list().then((list) => list.forEach(settle)); // finished before we listened
     return off;
   }, [framesTaskId, t]);
+
+  // The project's analysis results (the analysis section, the brief composer, track moves on the
+  // timeline), reloaded when a task finishes, here or from an agent.
+  const [catalog, setCatalog] = useState<AnalysisResultInfo[]>([]);
+  const reloadCatalog = useCallback(() => {
+    void api.analysis.catalog().then(setCatalog);
+  }, []);
+  useEffect(() => {
+    setCatalog([]);
+    if (!project) return;
+    reloadCatalog();
+    return api.analysis.onTask((task) => {
+      if (task.state === 'done') reloadCatalog();
+    });
+  }, [project, media, reloadCatalog]);
+  const activeResults = useMemo(() => catalog.filter((r) => r.media === activeId || r.other === activeId), [catalog, activeId]);
+  // Moves of the active media's tracked regions, from their result files (measured spans; fits are models).
+  const trackFiles = activeResults
+    .filter((r) => r.kind === 'track' && r.media === activeId)
+    .map((r) => r.file)
+    .join('|');
+  const [trackSpans, setTrackSpans] = useState<TrackSpan[]>([]);
+  useEffect(() => {
+    setTrackSpans([]);
+    if (!trackFiles) return;
+    let live = true;
+    void Promise.all(trackFiles.split('|').map(async (file) => ({ file, data: await api.analysis.read(file) }))).then((list) => {
+      if (!live) return;
+      const spans: TrackSpan[] = [];
+      for (const { file, data } of list) {
+        const props = ((data?.fitted as { properties?: Record<string, unknown> } | undefined)?.properties ?? {}) as Record<string, Array<Record<string, unknown>>>;
+        for (const [property, moves] of Object.entries(props)) {
+          for (const mv of Array.isArray(moves) ? moves : []) {
+            if (typeof mv.start !== 'number' || typeof mv.end !== 'number') continue;
+            spans.push({ key: `${file}#${property}:${mv.start}`, property, start: mv.start, end: mv.end, status: String(mv.status), ...(typeof mv.suggested === 'string' && { suggested: mv.suggested }), ...(typeof mv.quality === 'string' && { quality: mv.quality }) });
+          }
+        }
+      }
+      setTrackSpans(spans);
+    });
+    return () => {
+      live = false;
+    };
+  }, [trackFiles]);
+  const laneShown: Record<LaneKind, boolean> = { scan: scanShown, audio: audioShown, sync: syncShown, track: trackShown };
+  const toggleLane = (kind: LaneKind) => ({ scan: setScanShown, audio: setAudioShown, sync: setSyncShown, track: setTrackShown })[kind]((v) => !v);
+  /** The pictures of a result in the viewer, as if from a task (images are read by result file). */
+  const viewResult = (info: AnalysisResultInfo) =>
+    setFramesShown({
+      taskId: `result:${info.file}`,
+      kind: info.kind,
+      title: info.kind,
+      params: info.params,
+      meta: { media: info.media },
+      state: 'done',
+      progress: { fraction: 1, message: null },
+      cached: true,
+      createdAt: info.writtenAt,
+      startedAt: null,
+      finishedAt: info.writtenAt,
+      result: { summary: info.summary, file: info.file, files: info.images },
+    });
 
   // Briefs of the project, reloaded whenever a brief file changes.
   const reloadBriefs = useCallback(() => {
@@ -463,8 +528,10 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             avoid: editing.avoid,
             included: [...editing.annotations, ...editing.keep],
             acceptance: editing.acceptance.join('\n'),
+            analysis: editing.analysis.map((a) => a.file),
+            pinned: editing.analysis,
           }
-        : { goal: 'replicate', sourceKey: sel ? 'selection' : 'whole', intent: '', focus: null, avoid: [], included: null, acceptance: '' },
+        : { goal: 'replicate', sourceKey: sel ? 'selection' : 'whole', intent: '', focus: null, avoid: [], included: null, acceptance: '', analysis: null },
     });
   };
   const sendBrief = async (id: string): Promise<boolean> => {
@@ -897,6 +964,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     syncShown={syncShown}
                     onSync={active.summary?.hasAudio && active.summary.hasVideo ? () => void startAnalysis('sync') : undefined}
                     onToggleSync={() => setSyncShown((v) => !v)}
+                    track={trackSpans}
+                    trackShown={trackShown}
                     framesTask={framesTask?.kind === 'frames' ? framesTask : null}
                     onFrames={active.summary?.hasVideo ? (range) => void startPictures('frames', range ? { start: range.start, end: range.end } : {}) : undefined}
                   />
@@ -922,6 +991,14 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               engine={engine}
               logs={logs}
               width={inspectorWidth}
+              analysis={
+                active
+                  ? {
+                      count: activeResults.length,
+                      node: <AnalysisPanel results={activeResults} shown={laneShown} onToggle={toggleLane} onSeek={(m, f) => goTo({ media: m, frame: f })} onView={viewResult} />,
+                    }
+                  : undefined
+              }
               handle={<ResizeHandle edge="left" value={sizes.inspector} onChange={(v) => setSize('inspector', v)} onReset={() => resetSize('inspector')} label={t('layout.resizeInspector')} />}
               top={
                 panel === 'briefs' && activeBrief ? (

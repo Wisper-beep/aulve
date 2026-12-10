@@ -13,7 +13,7 @@ let project: OpenProject;
 async function writeResult(kind: string, content: unknown, fingerprint = 'fp1'): Promise<void> {
   const dir = join(project.dir, 'analysis', 'm1', fingerprint);
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, `${kind}.json`), typeof content === 'string' ? content : JSON.stringify(content));
+  await writeFile(join(dir, `${kind}.v1.json`), typeof content === 'string' ? content : JSON.stringify(content));
 }
 const writeScan = (content: unknown, fingerprint = 'fp1') => writeResult('scan', content, fingerprint);
 

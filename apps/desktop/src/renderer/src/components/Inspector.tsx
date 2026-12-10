@@ -49,15 +49,21 @@ export function isEngineBusy(engine: EngineState): boolean {
   return engine.phase === 'locating-uv' || engine.phase === 'preparing' || engine.phase === 'starting';
 }
 
-type DetailKey = 'media' | 'project' | 'engine';
-const OPEN_KEY = 'aulve.inspector.open.v1';
+type DetailKey = 'analysis' | 'media' | 'project' | 'engine';
+const DETAIL_KEYS: readonly string[] = ['analysis', 'media', 'project', 'engine'];
+const OPEN_KEY = 'aulve.inspector.open.v2';
+const OLD_OPEN_KEY = 'aulve.inspector.open.v1';
 
+/** The sections the person left open; the analysis section starts open (also after the v1 setting). */
 function loadOpen(): DetailKey[] {
   try {
-    const v = JSON.parse(localStorage.getItem(OPEN_KEY) ?? '[]') as unknown;
-    return Array.isArray(v) ? v.filter((x): x is DetailKey => x === 'media' || x === 'project' || x === 'engine') : [];
+    const stored = localStorage.getItem(OPEN_KEY);
+    const old = stored === null ? localStorage.getItem(OLD_OPEN_KEY) : null;
+    const v = JSON.parse(stored ?? old ?? '[]') as unknown;
+    const keys = Array.isArray(v) ? v.filter((x): x is DetailKey => typeof x === 'string' && DETAIL_KEYS.includes(x)) : [];
+    return stored === null && !keys.includes('analysis') ? ['analysis', ...keys] : keys;
   } catch {
-    return [];
+    return ['analysis'];
   }
 }
 
@@ -72,6 +78,7 @@ export function Inspector({
   engine,
   logs,
   top,
+  analysis,
   width,
   handle,
 }: {
@@ -81,6 +88,8 @@ export function Inspector({
   logs: LogLine[];
   /** Shown first: the annotation panel or the brief view. */
   top?: ReactNode;
+  /** The analysis results of the open media: how many, and the panel that lists them. */
+  analysis?: { count: number; node: ReactNode };
   /** CSS width: the size the person chose, capped so the preview keeps room. */
   width: string;
   /** The resize handle on the left edge. */
@@ -112,6 +121,17 @@ export function Inspector({
       <div className={shell.inspectorScroll}>
         {top}
         <Accordion multiple collapsible openItems={openItems} onToggle={onToggle} className={styles.details}>
+          {media && analysis && (
+            <AccordionItem value="analysis" className={styles.item} data-testid="inspector-analysis">
+              <AccordionHeader size="small" expandIconPosition="end" className={styles.header}>
+                <span className={styles.headerText}>
+                  <span className={styles.headerTitle}>{t('analysis.title')}</span>
+                  <span className={styles.headerSummary}>{t('analysis.count', { n: String(analysis.count) })}</span>
+                </span>
+              </AccordionHeader>
+              <AccordionPanel className={styles.panel}>{analysis.node}</AccordionPanel>
+            </AccordionItem>
+          )}
           {media && (
             <AccordionItem value="media" className={styles.item}>
               <AccordionHeader size="small" expandIconPosition="end" className={styles.header}>

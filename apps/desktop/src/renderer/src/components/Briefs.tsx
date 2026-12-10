@@ -262,6 +262,21 @@ export function BriefView({
           {annList(brief.keep, 'brief-view-keep')}
         </>
       )}
+      {brief.analysis.length > 0 && (
+        <>
+          <Caption1 className={shell.fieldLabel} title={t('brief.analysisSentHint')}>
+            {t('brief.field.analysis')}
+          </Caption1>
+          <ul style={{ margin: 0, paddingLeft: '1.2em' }} data-testid="brief-view-analysis">
+            {brief.analysis.map((ref) => (
+              <li key={ref.file} title={ref.file}>
+                <Text weight="semibold">{t(`tasks.kind.${ref.kind}` as MessageKey)}</Text>
+                <Text> · {ref.summary}</Text>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {brief.acceptance.length > 0 && (
         <>
           <Caption1 className={shell.fieldLabel}>{t('brief.field.acceptanceShort')}</Caption1>

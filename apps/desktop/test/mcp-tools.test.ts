@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TimelineSpec } from '@aulve/core';
@@ -104,6 +104,7 @@ describe('MCP tools', () => {
       'aulve_get_interpretation_feedback',
       'aulve_get_selection',
       'aulve_import_media',
+      'aulve_list_analysis',
       'aulve_list_annotations',
       'aulve_list_briefs',
       'aulve_list_media',
@@ -586,6 +587,39 @@ describe('MCP tools', () => {
     expect(await callError('aulve_track', { annotation: point.id })).toMatch(/^E_BAD_TRACK/);
     expect(await callError('aulve_track', { media: 'm1' })).toMatch(/^E_BAD_TRACK/);
     expect(await callError('aulve_track', { annotation: 'a-9999' })).toMatch(/^E_UNKNOWN_ANNOTATION/);
+  });
+
+  it('lists analysis results, serves their files as resources byte for byte, and tells a brief whether its results are the ones sent', async () => {
+    const p = project!;
+    p.manifest.media[0]!.fingerprint = 'fp1';
+    const dir = join(p.dir, 'analysis', 'm1', 'fp1');
+    await mkdir(dir, { recursive: true });
+    const scan = { schema: 'aulve.scan/1', fingerprint: 'fp1', kindVersion: 1, params: {}, summary: { frames: 90, shots: 2, cuts: 1 }, cuts: [{ frame: 45, at: '01s15f' }], markers: { cut1: 45 } };
+    await writeFile(join(dir, 'scan.v1.json'), JSON.stringify(scan, null, 1));
+    await writeFile(join(dir, 'probe.json'), '{}');
+
+    const listed = await call<{ results: Array<Record<string, unknown>> }>('aulve_list_analysis', { media: 'm1' });
+    expect(listed.results).toEqual([{ media: 'm1', kind: 'scan', line: '2 shots, 1 cut', file: 'analysis/m1/fp1/scan.v1.json', uri: 'aulve://analysis/m1/fp1/scan.v1.json', images: [], version: 1 }]);
+    expect((await call<{ results: unknown[] }>('aulve_list_analysis')).results).toHaveLength(1);
+    expect(await callError('aulve_list_analysis', { media: 'm9' })).toMatch(/^E_UNKNOWN_MEDIA/);
+
+    // The resource is the file, byte for byte.
+    const { resources } = await client.listResources();
+    expect(resources).toEqual([expect.objectContaining({ uri: 'aulve://analysis/m1/fp1/scan.v1.json', description: '2 shots, 1 cut', mimeType: 'application/json' })]);
+    const read = await client.readResource({ uri: 'aulve://analysis/m1/fp1/scan.v1.json' });
+    expect(read.contents).toEqual([{ uri: 'aulve://analysis/m1/fp1/scan.v1.json', mimeType: 'application/json', text: await readFile(join(dir, 'scan.v1.json'), 'utf8') }]);
+    await expect(client.readResource({ uri: 'aulve://analysis/m1/fp1/nope.v1.json' })).rejects.toThrow(/E_ANALYSIS_NOT_FOUND|No analysis file/);
+    await expect(client.readResource({ uri: 'aulve://analysis/m1/fp1/..%2F..%2F..%2Faulve.json' })).rejects.toThrow();
+
+    // A brief refers to the result it was sent with; a newer one is pointed out, not swapped in.
+    await createBrief(p, { title: 't', goal: 'replicate', sources: [{ media: 'm1', range: '01s00f..02s00f' }], analysis: ['analysis/m1/fp1/scan.v1.json'] }, opts);
+    await markBriefSent(p, 'b-0001', opts);
+    await writeFile(join(dir, 'scan.v2.json'), JSON.stringify({ ...scan, kindVersion: 2 }));
+    const got = await call<{ brief: { analysis: Array<Record<string, unknown>> }; guidance: string }>('aulve_get_brief', { id: 'b-0001' });
+    expect(got.brief.analysis).toEqual([
+      expect.objectContaining({ kind: 'scan', file: 'analysis/m1/fp1/scan.v1.json', status: 'ok', newer: 'analysis/m1/fp1/scan.v2.json', summary: 'in m1@01s00f..02s00f: 1 cut, 0 transitions, 0 flashes (@cut1 01s15f); whole media: 2 shots, 1 cut' }),
+    ]);
+    expect(got.guidance).toContain('analysis attaches 1 analysis result(s)');
   });
 
   it('says when no project is open', async () => {

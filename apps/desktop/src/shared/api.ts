@@ -178,6 +178,35 @@ export interface FetchReport extends ImportReport {
 
 export type AnalysisTaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
+/**
+ * A current analysis result of a media (the newest cache file of its request), as the analysis panel,
+ * the brief composer and aulve_list_analysis show it.
+ */
+export interface AnalysisResultInfo {
+  media: string;
+  kind: string;
+  /** The request: the kind, plus a parameter hash when the parameters are not the defaults. */
+  stem: string;
+  /** The result file, relative to the project folder (forward slashes). */
+  file: string;
+  /** The same file through the MCP server. */
+  uri: string;
+  version: number;
+  fingerprint: string;
+  params: Record<string, unknown>;
+  summary: Record<string, unknown>;
+  /** Images: name -> path relative to the project folder. */
+  images: Record<string, string>;
+  /** The frames it covers when not the whole media. */
+  range: { start: number; end: number; at: string } | null;
+  /** compare: the replica's media id. */
+  other?: string;
+  /** One line for people and agents (English). */
+  line: string;
+  /** When the file was written (ms since 1970). */
+  writtenAt: number;
+}
+
 /** A background analysis in the engine (engine/src/aulve_engine/tasks.py `Task.snapshot`). */
 export interface AnalysisTask {
   taskId: string;
@@ -384,6 +413,12 @@ export interface AulveApi {
     result(mediaId: string, kind: string): Promise<Record<string, unknown> | null>;
     /** An image a finished task of the open project wrote (`result.files[name]`), as a data URL, or null. */
     image(taskId: string, name: string): Promise<string | null>;
+    /** The current analysis results of a media (or of every media), newest first. */
+    catalog(mediaId?: string): Promise<AnalysisResultInfo[]>;
+    /** A result file of the open project (path relative to the project folder), parsed, or null. */
+    read(file: string): Promise<Record<string, unknown> | null>;
+    /** An image a result file names (`files[name]`), as a data URL, or null. */
+    resultImage(file: string, name: string): Promise<string | null>;
     /** Every change of a task (started, progress, finished), from the app or an agent. */
     onTask(listener: (task: AnalysisTask) => void): () => void;
   };
@@ -459,6 +494,9 @@ export const IPC = {
   analysisCancel: 'analysis:cancel',
   analysisResult: 'analysis:result',
   analysisImage: 'analysis:image',
+  analysisCatalog: 'analysis:catalog',
+  analysisRead: 'analysis:read',
+  analysisResultImage: 'analysis:result-image',
   analysisTaskEvent: 'analysis:task-event',
   projectChangedEvent: 'project:changed-event',
   engineState: 'engine:state',

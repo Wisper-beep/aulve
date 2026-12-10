@@ -17,7 +17,7 @@ import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSecon
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection, SyncEvent, SyncResult } from '../../../shared/api';
 import { type ResolvedAnnotation, markColor } from '../annotations';
-import { type Translate, useI18n } from '../i18n';
+import { type MessageKey, type Translate, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 import { ACCENT } from '../theme';
 import { INTERP_COLOR } from './Interpretation';
@@ -35,6 +35,9 @@ const AUDIO_COLORS = { beat: '#ffffff', bar: '#ffffff', onset: '#3fb6a8' };
 /** Sync lane between the scan lane and the waveform, while a sync report is shown. */
 const SYNC_LANE = 12;
 const SYNC_COLORS = { ok: '#5cc879', off: '#ff6b6b', unsure: '#9aa0a6' };
+/** Track moves share the scan lane: a band along its bottom, in their own colour. */
+const TRACK_BAND = 6;
+const TRACK_COLOR = '#d16ba5';
 /** Clicks and selection ends within this many pixels of a cut, bar, beat or onset land on it. */
 const SNAP_PX = 6;
 
@@ -45,6 +48,19 @@ const useStyles = makeStyles({
   scanButton: { minWidth: 0, flexShrink: 0, whiteSpace: 'nowrap' },
   spacer: { flexGrow: 1 },
 });
+
+/** One move of a tracked region: a property changing from rest to rest. */
+export interface TrackSpan {
+  /** Which result it comes from (result file) and which move, for hover and tests. */
+  key: string;
+  property: string;
+  start: number;
+  end: number;
+  status: string;
+  /** Suggested fit (a model) and its quality, when fitted. */
+  suggested?: string;
+  quality?: string;
+}
 
 export interface TimelineProps {
   mediaId: string;
@@ -89,6 +105,9 @@ export interface TimelineProps {
   framesTask?: AnalysisTask | null;
   /** Make a contact sheet of the range (or of the whole media). */
   onFrames?: (range: { start: number; end: number } | null) => void;
+  /** Moves found by region tracking (measured spans; the fit is a model), drawn in the scan lane. */
+  track?: TrackSpan[];
+  trackShown?: boolean;
 }
 
 /** How a sync event reads: its offset (or why there is none), and its beat. */
@@ -213,6 +232,8 @@ export function TimelineView({
   onToggleSync,
   framesTask = null,
   onFrames,
+  track = [],
+  trackShown = true,
 }: TimelineProps) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -237,9 +258,13 @@ export function TimelineView({
   const [snap, setSnap] = useState<SnapTarget | null>(null);
   const showSync = sync !== null && syncShown;
   const [syncHover, setSyncHover] = useState<{ event: SyncEvent; x: number } | null>(null);
+  const showTrack = track.length > 0 && trackShown;
+  const [trackHover, setTrackHover] = useState<{ span: TrackSpan; x: number } | null>(null);
+  /** The scan lane is there for the scan, the track moves, or both. */
+  const showLane = showScan || showTrack;
   const interpTop = RULER + LANE;
   const scanTop = interpTop + (interpretation.length > 0 ? INTERP_LANE : 0);
-  const syncTop = scanTop + (showScan ? SCAN_LANE : 0);
+  const syncTop = scanTop + (showLane ? SCAN_LANE : 0);
   const waveTop = syncTop + (showSync ? SYNC_LANE : 0) + 4;
   const snapTargets = useMemo(() => {
     const out: SnapTarget[] = [];
@@ -499,6 +524,33 @@ export function TimelineView({
       }
     }
 
+    // Track moves: a band along the bottom of the scan lane, one bar per move (measured span).
+    if (showTrack) {
+      const top = scanTop;
+      if (!showScan) {
+        ctx.fillStyle = colors.ruler;
+        ctx.globalAlpha = 0.35;
+        ctx.fillRect(0, top, width, SCAN_LANE);
+        ctx.globalAlpha = 1;
+      }
+      const by = top + SCAN_LANE - TRACK_BAND;
+      for (const sp of track) {
+        const sx0 = x(frameSeconds(tl, sp.start));
+        const sx1 = x(frameEndSeconds(tl, sp.end));
+        if (sx1 < -4 || sx0 > width + 4) continue;
+        const hovered = trackHover?.span.key === sp.key;
+        ctx.fillStyle = TRACK_COLOR;
+        ctx.globalAlpha = sp.status === 'fitted' ? 0.8 : 0.4;
+        ctx.fillRect(sx0, by, Math.max(3, sx1 - sx0), TRACK_BAND - 1);
+        ctx.globalAlpha = 1;
+        if (hovered) {
+          ctx.strokeStyle = colors.text;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(sx0 + 0.5, by + 0.5, Math.max(3, sx1 - sx0) - 1, TRACK_BAND - 2);
+        }
+      }
+    }
+
     // Sync lane: each picture event as a tick, a line to the sound that goes with it and a dot on
     // that sound (green in time, red flagged, grey dashed when unclear; a grey tick alone: no sound).
     if (sync && showSync) {
@@ -727,7 +779,26 @@ export function TimelineView({
       ctx.fillStyle = colors.text;
       ctx.fillText(text, lx + 5, ly + 9);
     }
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap, sync, showSync, syncHover, syncTop, t]);
+
+    // The track move under the pointer: property, span, and the suggested fit (a model).
+    if (trackHover && showTrack) {
+      const sp = trackHover.span;
+      const fit = sp.status === 'fitted' && sp.suggested ? t('timeline.trackFit', { curve: sp.suggested, quality: sp.quality ? t(`analysis.quality.${sp.quality}` as MessageKey) : '' }) : t(`timeline.trackStatus.${sp.status}` as MessageKey);
+      const text = `${t('timeline.trackMove', { property: sp.property })} · ${formatFrame(tl, sp.start)}..${formatFrame(tl, sp.end)} · ${fit}`;
+      const tw = ctx.measureText(text).width + 10;
+      const lx = Math.min(Math.max(trackHover.x - tw / 2, 2), width - tw - 2);
+      const ly = scanTop + SCAN_LANE + 3;
+      ctx.fillStyle = colors.ruler;
+      ctx.globalAlpha = 0.92;
+      ctx.fillRect(lx, ly, tw, 17);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = colors.stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 16);
+      ctx.fillStyle = colors.text;
+      ctx.fillText(text, lx + 5, ly + 9);
+    }
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap, sync, showSync, syncHover, syncTop, track, showTrack, trackHover, t]);
 
   /** Scan event under a point of its lane: the nearest within a few pixels, the shortest on a tie. */
   const scanAt = (px: number): ScanEvent | null => {
@@ -747,7 +818,26 @@ export function TimelineView({
     }
     return best;
   };
-  const inScanLane = (py: number) => showScan && py >= scanTop && py < scanTop + SCAN_LANE;
+  const inScanLane = (py: number) => showScan && py >= scanTop && py < scanTop + SCAN_LANE && !(showTrack && py >= scanTop + SCAN_LANE - TRACK_BAND - 1);
+  const inTrackBand = (py: number) => showTrack && py >= scanTop + SCAN_LANE - TRACK_BAND - 1 && py < scanTop + SCAN_LANE;
+  /** Track move under a point of its band: one that covers it, else the nearest within a few pixels; the shortest wins. */
+  const trackAt = (px: number): TrackSpan | null => {
+    const xs = (s: number) => (s - view.scroll) * view.scale;
+    let best: TrackSpan | null = null;
+    let bestScore = Infinity;
+    for (const sp of track) {
+      const x0 = xs(frameSeconds(tl, sp.start));
+      const x1 = Math.max(x0 + 3, xs(frameEndSeconds(tl, sp.end)));
+      const d = px < x0 ? x0 - px : px > x1 ? px - x1 : 0;
+      if (d > 4) continue;
+      const score = d * 1e6 + (x1 - x0);
+      if (score < bestScore) {
+        best = sp;
+        bestScore = score;
+      }
+    }
+    return best;
+  };
   const inSyncLane = (py: number) => showSync && py >= syncTop && py < syncTop + SYNC_LANE;
   /** Sync event under a point of its lane: the nearest picture tick or sound dot (or the line between them). */
   const syncAt = (px: number): SyncEvent | null => {
@@ -879,6 +969,13 @@ export function TimelineView({
         return;
       }
     }
+    if (inTrackBand(py)) {
+      const hit = trackAt(px);
+      if (hit) {
+        onFrame(hit.start);
+        return;
+      }
+    }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const at = pick(px, e.altKey);
     drag.current = { anchor: at.frame, anchorSnapped: at.target !== null, x: px, moved: false, shift: e.shiftKey };
@@ -894,9 +991,11 @@ export function TimelineView({
       if (hit?.name !== hover?.event.name || (hit && Math.abs(px - (hover?.x ?? px)) > 40)) setHover(hit ? { event: hit, x: px } : null);
       const synced = inSyncLane(py) ? syncAt(px) : null;
       if (synced?.index !== syncHover?.event.index || (synced && Math.abs(px - (syncHover?.x ?? px)) > 40)) setSyncHover(synced ? { event: synced, x: px } : null);
-      const sound = !hit && !synced && inWave(py) ? audioAt(px) : null;
+      const moved = inTrackBand(py) ? trackAt(px) : null;
+      if (moved?.key !== trackHover?.span.key || (moved && Math.abs(px - (trackHover?.x ?? px)) > 40)) setTrackHover(moved ? { span: moved, x: px } : null);
+      const sound = !hit && !synced && !moved && inWave(py) ? audioAt(px) : null;
       if (sound?.name !== audioHover?.event.name) setAudioHover(sound ? { event: sound, x: px } : null);
-      (e.currentTarget as HTMLElement).style.cursor = hit || synced || sound ? 'pointer' : '';
+      (e.currentTarget as HTMLElement).style.cursor = hit || synced || moved || sound ? 'pointer' : '';
       return;
     }
     if (!d.moved && Math.abs(px - d.x) < 4) return;
@@ -1010,6 +1109,7 @@ export function TimelineView({
           setHover(null);
           setAudioHover(null);
           setSyncHover(null);
+          setTrackHover(null);
         }}
         data-testid="timeline"
         data-scale={view.scale}
@@ -1031,6 +1131,9 @@ export function TimelineView({
         data-sync-top={showSync ? syncTop : ''}
         data-sync-events={sync ? sync.events.map((ev) => `${ev.frame}:${ev.sound ? (ev.ambiguous ? '?' : ev.sound.offsetFrames) : '-'}`).join(',') : ''}
         data-sync-hover={syncHover && showSync ? syncHover.event.name : ''}
+        data-track-shown={showTrack ? 'true' : 'false'}
+        data-track-spans={track.map((sp) => `${sp.property}:${sp.start}-${sp.end}`).join(',')}
+        data-track-hover={trackHover && showTrack ? trackHover.span.key : ''}
       >
         <canvas ref={canvasRef} className={styles.canvas} />
       </div>

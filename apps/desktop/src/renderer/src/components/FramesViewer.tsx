@@ -1,6 +1,7 @@
 /**
- * The pictures of a finished `frames`, `compare` or `track` task, the same ones an agent gets from
- * aulve_frames / aulve_compare / aulve_track, so the person can see what the agent looked at.
+ * The pictures of a finished `frames`, `compare` or `track` task (or of a result opened from the
+ * analysis section), the same ones an agent gets from aulve_frames / aulve_compare / aulve_track, so
+ * the person can see what the agent looked at.
  */
 import { Body1, Button, Caption1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Spinner, makeStyles, tokens } from '@fluentui/react-components';
 import { Bot16Regular } from '@fluentui/react-icons';
@@ -31,7 +32,9 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
     setImages(null);
     if (!task?.result) return;
     let live = true;
-    void Promise.all(names.map(async (name) => ({ name, url: await api.analysis.image(task.taskId, name) }))).then((list) => {
+    // A result opened from the analysis section (no task this session): images are read by result file.
+    const load = (name: string) => (task.taskId.startsWith('result:') ? api.analysis.resultImage(task.taskId.slice('result:'.length), name) : api.analysis.image(task.taskId, name));
+    void Promise.all(names.map(async (name) => ({ name, url: await load(name) }))).then((list) => {
       if (live) setImages(list);
     });
     return () => {
@@ -61,18 +64,28 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
   const media = task?.meta.media;
   const isCompare = task?.kind === 'compare';
   const isTrack = task?.kind === 'track';
+  /** Another kind's pictures (the audio spectrogram), opened from the analysis section. */
+  const isOther = Boolean(task && !isCompare && !isTrack && task.kind !== 'frames');
   const other = typeof task?.params.otherLabel === 'string' ? task.params.otherLabel.replace(/@$/, '') : '';
   return (
     <Dialog open={task !== null} onOpenChange={(_e, d) => !d.open && onClose()}>
       <DialogSurface className={styles.surface} data-testid="frames-viewer" data-images={images?.filter((i) => i.url).length ?? 0}>
         <DialogBody>
           <DialogTitle>
-            {isCompare ? t('frames.compareTitle', { original: media ?? '', replica: other }) : isTrack ? t('frames.trackTitle') : t(`frames.view.${s.view ?? 'sheet'}` as MessageKey)}
-            {!isCompare && media && s.range ? ` · ${media}@${s.range}` : ''}
+            {isCompare
+              ? t('frames.compareTitle', { original: media ?? '', replica: other })
+              : isTrack
+                ? t('frames.trackTitle')
+                : isOther
+                  ? `${t(`tasks.kind.${task!.kind}` as MessageKey)} · ${media ?? ''}`
+                  : t(`frames.view.${s.view ?? 'sheet'}` as MessageKey)}
+            {!isCompare && !isOther && media && s.range ? ` · ${media}@${s.range}` : ''}
           </DialogTitle>
           <DialogContent className={styles.content}>
             <Caption1 className={styles.meta}>
-              {isTrack
+              {isOther
+                ? ''
+                : isTrack
                 ? t('frames.trackInfo', { tracked: String(s.tracked ?? 0), frames: String(s.frames ?? 0), lowest: (s.lowestScore ?? 0).toFixed(2), fitted: String(s.fitted ?? 0), moves: String(s.moves ?? 0), tokens: String(s.tokens ?? 0) })
                 : isCompare
                 ? t('frames.compareInfo', { compared: String(s.compared ?? 0), mean: (s.ssimMean ?? 0).toFixed(3), min: (s.ssimMin ?? 0).toFixed(3), segments: String(s.segments ?? 0), tokens: String(s.tokens ?? 0) })

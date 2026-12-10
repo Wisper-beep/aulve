@@ -43,6 +43,9 @@ const api: AulveApi = {
     cancel: (taskId) => ipcRenderer.invoke(IPC.analysisCancel, taskId),
     result: (mediaId, kind) => ipcRenderer.invoke(IPC.analysisResult, mediaId, kind),
     image: (taskId, name) => ipcRenderer.invoke(IPC.analysisImage, taskId, name),
+    catalog: (mediaId) => ipcRenderer.invoke(IPC.analysisCatalog, mediaId),
+    read: (file) => ipcRenderer.invoke(IPC.analysisRead, file),
+    resultImage: (file, name) => ipcRenderer.invoke(IPC.analysisResultImage, file, name),
     onTask: (listener) => {
       const handler = (_e: Electron.IpcRendererEvent, task: AnalysisTask) => listener(task);
       ipcRenderer.on(IPC.analysisTaskEvent, handler);

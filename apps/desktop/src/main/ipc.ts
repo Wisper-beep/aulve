@@ -4,6 +4,7 @@ import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/co
 import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
+import { listAnalysisResults, loadResultImage, readResultByFile } from './analysis/catalog.js';
 import type { AnalysisTasks } from './analysis/tasks.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
@@ -292,6 +293,13 @@ export function registerIpc(ctx: AppContext): void {
       return null; // a task forgotten after an engine restart
     }
   });
+  ipcMain.handle(IPC.analysisCatalog, async (_e, mediaId?: string) =>
+    ctx.currentProject ? listAnalysisResults(ctx.currentProject, typeof mediaId === 'string' ? mediaId : undefined) : [],
+  );
+  ipcMain.handle(IPC.analysisRead, async (_e, file: string) => (ctx.currentProject ? readResultByFile(ctx.currentProject, String(file)) : null));
+  ipcMain.handle(IPC.analysisResultImage, async (_e, file: string, name: string) =>
+    ctx.currentProject ? loadResultImage(ctx.currentProject, String(file), String(name)) : null,
+  );
   ctx.tasks.onUpdate((task) => {
     if (ctx.currentProject && task.meta.project === ctx.currentProject.dir) ctx.window()?.webContents.send(IPC.analysisTaskEvent, task);
   });

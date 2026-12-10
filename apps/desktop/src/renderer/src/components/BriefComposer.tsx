@@ -2,7 +2,9 @@
  * "Send to agent": turns the selection and its annotations into a brief
  * (docs/01-DESIGN.md section 6.3). Prefilled from what is on screen: the
  * selected range, the annotations inside it and their focus tags. Text is
- * optional and complements what was pointed at (section 2.1).
+ * optional and complements what was pointed at (section 2.1). Analysis results
+ * that exist for the media and the range are attached by default (a summary and
+ * the file; nothing is started from here).
  */
 import {
   Badge,
@@ -25,11 +27,12 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { Bot20Regular } from '@fluentui/react-icons';
-import { BRIEF_GOALS, type BriefGoal, FOCUS_TAGS, type NewBrief, createTimeline, resolveAnnotationAt } from '@aulve/core';
+import { type AnalysisRef, BRIEF_GOALS, type BriefGoal, FOCUS_TAGS, type NewBrief, createTimeline, resolveAnnotationAt } from '@aulve/core';
 import { useEffect, useMemo, useState } from 'react';
-import type { Annotation, MediaTimeline } from '../../../shared/api';
+import type { AnalysisResultInfo, Annotation, MediaTimeline } from '../../../shared/api';
 import { MARK_COLORS, type ResolvedAnnotation, kindKey, markColor, resolveAnnotations, shortId } from '../annotations';
 import { type MessageKey, useI18n } from '../i18n';
+import { analysisLine } from './AnalysisPanel';
 
 const useStyles = makeStyles({
   surface: { maxWidth: '760px', width: '90vw' },
@@ -41,7 +44,21 @@ const useStyles = makeStyles({
   dot: { width: '10px', height: '10px', borderRadius: '50%', flexShrink: 0 },
   snippet: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: tokens.colorNeutralForeground2, minWidth: 0 },
   muted: { color: tokens.colorNeutralForeground3 },
+  listHead: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalXS },
+  kind: { fontWeight: tokens.fontWeightSemibold, whiteSpace: 'nowrap', flexShrink: 0 },
 });
+
+/** An analysis result the brief can attach: a current one, or the version an existing brief was sent with. */
+interface AnalysisChoice {
+  file: string;
+  kind: string;
+  line: string;
+  range: string | null;
+  /** Whole media, or a range that overlaps the brief's frames. */
+  relevant: boolean;
+  /** Only the version the brief already refers to (a newer one exists or it is gone from the list). */
+  pinned: boolean;
+}
 
 /** A place in the media the brief can be about. */
 export interface SourceOption {
@@ -64,6 +81,10 @@ export interface ComposerInit {
   /** `null`: include the annotations that overlap the source. */
   included: string[] | null;
   acceptance: string;
+  /** Result files to attach; `null`: the ones for the source's media and range. */
+  analysis: string[] | null;
+  /** The references of the brief being edited. */
+  pinned?: AnalysisRef[];
 }
 
 export interface BriefComposerProps {
@@ -89,7 +110,18 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
   const [avoid, setAvoid] = useState<string[]>(init.avoid);
   const [included, setIncluded] = useState<string[] | null>(init.included);
   const [acceptance, setAcceptance] = useState(init.acceptance);
+  const [picked, setPicked] = useState<string[] | null>(init.analysis);
+  const [results, setResults] = useState<AnalysisResultInfo[]>([]);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void api.analysis.catalog().then((list) => {
+      if (live) setResults(list);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // Timeline and annotations of the source media.
   const [media, setMedia] = useState<{ id: string; timeline: MediaTimeline; annotations: Annotation[] } | null>(null);
@@ -125,6 +157,28 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
   const defaultTitle = includedItems.find((c) => c.a.text)?.a.text?.split('\n')[0]?.slice(0, 60) ?? (source ? `${source.media}@${span?.canonical ?? source.range}` : '');
   const shownTitle = titleTouched ? title : defaultTitle;
 
+  // Analysis results of the source media (and comparisons with it as the replica); the brief's own
+  // references stay listed when a newer version replaced them.
+  const choices: AnalysisChoice[] = useMemo(() => {
+    if (!source) return [];
+    const out: AnalysisChoice[] = results
+      .filter((r) => r.media === source.media || r.other === source.media)
+      .map((r) => ({
+        file: r.file,
+        kind: r.kind,
+        line: analysisLine(r, t),
+        // Named in front unless the line already says it (contact sheets and tracks do).
+        range: r.range && !analysisLine(r, t).includes(r.range.at) ? `${r.media}@${r.range.at}` : null,
+        relevant: !r.range || r.media !== source.media || !span || (r.range.start <= span.end && r.range.end >= span.start),
+        pinned: false,
+      }));
+    for (const ref of init.pinned ?? []) {
+      if (!out.some((c) => c.file === ref.file)) out.push({ file: ref.file, kind: ref.kind, line: ref.summary, range: ref.range ? `${ref.media}@${ref.range}` : null, relevant: true, pinned: true });
+    }
+    return out;
+  }, [results, source, span, init.pinned, t]);
+  const effectivePicks = (picked ?? choices.filter((c) => c.relevant && !c.pinned).map((c) => c.file)).filter((f) => choices.some((c) => c.file === f));
+
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const toggleFocus = (tag: string) => {
     setFocus(toggle(effectiveFocus, tag));
@@ -147,6 +201,7 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
       avoid,
       annotations: includedItems.filter((c) => c.a.mark !== 'keep').map((c) => c.a.id),
       keep: keepIds,
+      analysis: effectivePicks,
       acceptance: acceptance
         .split('\n')
         .map((l) => l.trim())
@@ -242,6 +297,48 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
                     </div>
                   ))}
                 </div>
+              )}
+            </Field>
+            <Field label={t('brief.field.analysis')} hint={t('brief.analysisHint')}>
+              {choices.length === 0 ? (
+                <Caption1 className={styles.muted}>{t('brief.noAnalysis')}</Caption1>
+              ) : (
+                <>
+                  <div className={styles.listHead}>
+                    <Button size="small" appearance="subtle" onClick={() => setPicked(choices.map((c) => c.file))} data-testid="brief-analysis-all">
+                      {t('brief.analysisAll')}
+                    </Button>
+                    <Button size="small" appearance="subtle" onClick={() => setPicked([])} data-testid="brief-analysis-none">
+                      {t('brief.analysisNone')}
+                    </Button>
+                  </div>
+                  <div className={styles.list} data-testid="brief-analysis">
+                    {choices.map((c) => (
+                      <div key={c.file} className={styles.row}>
+                        <Checkbox
+                          checked={effectivePicks.includes(c.file)}
+                          onChange={() => setPicked(toggle(effectivePicks, c.file))}
+                          input={{ 'data-testid': `brief-analysis-${c.file.split('/').pop()}` } as Record<string, string>}
+                        />
+                        <span className={styles.kind}>{t(`tasks.kind.${c.kind}` as MessageKey)}</span>
+                        {c.pinned && (
+                          <Badge size="small" appearance="tint">
+                            {t('brief.analysisPinned')}
+                          </Badge>
+                        )}
+                        {!c.relevant && (
+                          <Badge size="small" appearance="tint" color="subtle">
+                            {t('brief.analysisOther')}
+                          </Badge>
+                        )}
+                        <span className={styles.snippet} title={c.range ? `${c.range} · ${c.line}` : c.line}>
+                          {c.range ? `${c.range} · ` : ''}
+                          {c.line}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </Field>
             <Field label={t('brief.field.focus')}>

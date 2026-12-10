@@ -47,6 +47,17 @@ describe('brief schema', () => {
     expect(BriefPatchSchema.safeParse({ id: 'b-0002' }).success).toBe(false);
   });
 
+  it('carries analysis references pinned by Aulve; new briefs and patches pick result files', () => {
+    const ref = { kind: 'sync', media: 'm1', stem: 'sync', summary: '3 picture events; 1 out of sync', file: 'analysis/m1/fp1/sync.v1.audio3.scan1.json', uri: 'aulve://analysis/m1/fp1/sync.v1.audio3.scan1.json', fingerprint: 'fp1', version: 1, sha256: 'a'.repeat(64) };
+    const b = BriefSchema.parse({ ...base, analysis: [ref] });
+    expect(b.analysis).toEqual([{ ...ref, images: [] }]);
+    expect(BriefSchema.parse({ ...base, analysis: { scan: 'old placeholder' } }).analysis).toEqual([]);
+    expect(BriefSchema.safeParse({ ...base, analysis: [{ ...ref, sha256: 'nope' }] }).success).toBe(false);
+    expect(NewBriefSchema.parse({ title: 't', goal: 'fix', analysis: ['analysis/m1/fp1/scan.v1.json'] }).analysis).toEqual(['analysis/m1/fp1/scan.v1.json']);
+    expect(NewBriefSchema.parse({ title: 't', goal: 'fix' }).analysis).toEqual([]);
+    expect(BriefPatchSchema.safeParse({ analysis: [] }).success).toBe(true);
+  });
+
   it('formats ids and exports a JSON Schema', () => {
     expect(formatBriefId(3)).toBe('b-0003');
     expect(briefNumber('b-0042')).toBe(42);
@@ -85,6 +96,14 @@ describe('brief guidance', () => {
         expect(text).toContain('"schema": "aulve.interp/1"');
       }
     }
+  });
+
+  it('points to attached analysis results only when there are some', () => {
+    const ref = { kind: 'scan', media: 'm1', stem: 'scan', summary: '3 shots', file: 'analysis/m1/fp1/scan.v1.json', uri: 'aulve://analysis/m1/fp1/scan.v1.json', fingerprint: 'fp1', version: 1, sha256: 'b'.repeat(64) };
+    const withAnalysis = BriefSchema.parse({ ...base, sources: [{ media: 'm1', range: '01s00f..02s00f' }], analysis: [ref] });
+    expect(briefGuidance(withAnalysis, { ...o, language: 'zh-CN' })).toContain('analysis 附了 1 项发出时已有的分析结果（scan）');
+    expect(briefGuidance(withAnalysis, { ...o, language: 'en' })).toContain('analysis attaches 1 analysis result(s) that existed when the brief was sent (scan)');
+    expect(briefGuidance(brief, { ...o, language: 'en' })).not.toContain('analysis attaches');
   });
 
   it('mentions the MCP tools only while the server runs', () => {

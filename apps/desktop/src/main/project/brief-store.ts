@@ -11,10 +11,15 @@
  * changes nothing, and syncBriefs puts them back in the file. Other edits are
  * kept, and a file without a copy (a fresh clone, an older project, a brief an
  * agent created) is taken as it is.
+ *
+ * Analysis results are attached by result file and pinned (summary, SHA-256) when the brief is
+ * written; sending a draft pins each one again to the current version of its request, so the brief
+ * refers to the results that existed when it was sent (docs/01-DESIGN.md section 6.3).
  */
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+  type AnalysisRef,
   AulveError,
   BRIEFS_DIR,
   BRIEF_OWNED_FIELDS,
@@ -34,6 +39,7 @@ import {
   resolveAnnotationAt,
 } from '@aulve/core';
 import type { OpenProject } from '../../shared/api.js';
+import { type Scope, currentFileOf, pinAnalysis } from '../analysis/catalog.js';
 import { type MarkerLookup, type TimelineLookup, listAnnotations } from './annotation-store.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
 import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock } from './store-utils.js';
@@ -184,6 +190,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
     const n = parsed.data;
     await checkAnnotationIds(project, [...n.annotations, ...n.keep]);
     const sources = await resolveSources(project, n.sources, options.timeline, options.markers);
+    const analysis = await pinAnalysis(project, n.analysis, scopeOf(sources));
     let highest = 0;
     for (const name of await briefFileNames(project.dir)) highest = Math.max(highest, briefNumber(name.slice(0, -BRIEF_SUFFIX.length)) ?? 0);
     const brief = BriefSchema.parse({
@@ -195,6 +202,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
       avoid: [...new Set(n.avoid)],
       annotations: [...new Set(n.annotations)],
       keep: [...new Set(n.keep)],
+      analysis,
       status: 'draft',
       created_at: (options.now ?? nowIso)(),
     });
@@ -207,7 +215,7 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
   return withProjectLock(project.dir, async () => {
     const parsed = BriefPatchSchema.safeParse(patchInput);
     if (!parsed.success) throw invalid('E_BAD_BRIEF', parsed.error);
-    const { sources, ...rest } = parsed.data;
+    const { sources, analysis: picks, ...rest } = parsed.data;
     const current = await getBrief(project, id);
     if (rest.status && !canChangeBriefStatus(current.status, rest.status)) {
       throw new AulveError(
@@ -218,10 +226,18 @@ export function updateBrief(project: OpenProject, id: string, patchInput: unknow
     }
     await checkAnnotationIds(project, [...(rest.annotations ?? []), ...(rest.keep ?? [])]);
     const now = (options.now ?? nowIso)();
+    const nextSources = sources ? await resolveSources(project, sources, options.timeline, options.markers) : current.sources;
+    // Pinned again when they or the range change, and when a draft is sent (to the current versions).
+    const sending = rest.status === 'sent' && current.status === 'draft';
+    let analysis: AnalysisRef[] = current.analysis;
+    if (picks) analysis = await pinAnalysis(project, picks, scopeOf(nextSources));
+    else if (sending) analysis = await repin(project, current.analysis, scopeOf(nextSources));
+    else if (sources && current.analysis.length) analysis = await repin(project, current.analysis, scopeOf(nextSources), false);
     const next = BriefSchema.safeParse({
       ...current,
       ...rest,
-      ...(sources ? { sources: await resolveSources(project, sources, options.timeline, options.markers) } : {}),
+      sources: nextSources,
+      analysis,
       ...(rest.status === 'sent' && current.status !== 'sent' ? { sent_at: now } : {}),
       updated_at: now,
     });
@@ -280,6 +296,32 @@ export function syncBriefs(project: OpenProject): Promise<string[]> {
     }
     return restored;
   });
+}
+
+/** The brief's first source as a scope for analysis summaries. */
+function scopeOf(sources: readonly Brief['sources'][number][]): Scope | undefined {
+  const s = sources[0];
+  return s?.frames ? { media: s.media, start: s.frames[0], end: s.frames[1], at: s.range } : undefined;
+}
+
+/**
+ * Pin a brief's references again: to the current version of each request when `current`, else to
+ * the same files. A result that is gone (its media was replaced, its files removed) is dropped.
+ */
+async function repin(project: OpenProject, refs: readonly AnalysisRef[], scope: Scope | undefined, current = true): Promise<AnalysisRef[]> {
+  const out: AnalysisRef[] = [];
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    const file = (current ? await currentFileOf(project, ref) : null) ?? ref.file;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    try {
+      out.push(...(await pinAnalysis(project, [file], scope)));
+    } catch (e) {
+      if (!(e instanceof AulveError)) throw e;
+    }
+  }
+  return out;
 }
 
 /** Hand a brief to an agent: a draft becomes `sent`; later statuses are kept. */
