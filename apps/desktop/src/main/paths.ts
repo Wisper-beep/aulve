@@ -54,3 +54,8 @@ export function settingsFile(): string {
 export function mcpTokenFile(): string {
   return join(app.getPath('userData'), 'mcp-token');
 }
+
+/** The run log, one file per run (diagnostics/log.ts). */
+export function logDir(): string {
+  return join(app.getPath('userData'), 'logs');
+}

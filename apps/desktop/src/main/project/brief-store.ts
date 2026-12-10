@@ -16,6 +16,7 @@
  * written; sending a draft pins each one again to the current version of its request, so the brief
  * refers to the results that existed when it was sent (docs/01-DESIGN.md section 6.3).
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -259,14 +260,25 @@ export async function writeBriefStatusLocked(project: OpenProject, id: string, s
   return next;
 }
 
+/** What an outside change to a brief file did. */
+export type BriefObservation = 'restored' | 'edited' | 'added' | 'removed';
+
 /**
  * Bring brief files and Aulve's copies into agreement after edits made outside
  * Aulve (the watcher saw a change, or a project was opened): `status` and
  * `sent_at` edits are put back, other edits are kept and copied, a file
  * without a copy is taken as it is, and the copy of a removed file goes.
- * Unreadable files are left alone. Returns the briefs whose fields were put back.
+ * Unreadable files are left alone. Returns the briefs whose fields were put back. `observe` is told
+ * what each outside change did (for the activity history); `key` is the same for the same content.
  */
-export function syncBriefs(project: OpenProject): Promise<string[]> {
+export function syncBriefs(project: OpenProject, observe?: (id: string, what: BriefObservation, key: string) => void): Promise<string[]> {
+  const notify = (id: string, what: BriefObservation, text: string) => {
+    try {
+      observe?.(id, what, `${what}:${id}:${createHash('sha1').update(text).digest('hex')}`);
+    } catch {
+      // the observer's problem
+    }
+  };
   return withProjectLock(project.dir, async () => {
     const restored: string[] = [];
     const names = new Set([...(await briefFileNames(project.dir)), ...(await namesIn(join(project.dir, COPY_DIR)))]);
@@ -276,7 +288,9 @@ export function syncBriefs(project: OpenProject): Promise<string[]> {
       const file = briefPath(project.dir, id);
       const text = await readFileOrNull(file);
       if (text === null) {
+        const copyText = await readFileOrNull(copyPath(project.dir, id));
         await rm(copyPath(project.dir, id), { force: true });
+        if (copyText !== null) notify(id, 'removed', copyText);
         continue;
       }
       let brief: Brief;
@@ -290,8 +304,10 @@ export function syncBriefs(project: OpenProject): Promise<string[]> {
       if (copy && !sameOwnedFields(brief, copy)) {
         await storeBrief(project, withOwnedFields(brief, copy));
         restored.push(id);
+        notify(id, 'restored', text);
       } else if ((await readFileOrNull(copyPath(project.dir, id))) !== text) {
         await writeCopy(project.dir, id, text);
+        notify(id, copy ? 'edited' : 'added', text);
       }
     }
     return restored;

@@ -88,6 +88,7 @@ import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
 import { FramesViewer } from './components/FramesViewer';
 import { TaskStatus } from './components/TaskStatus';
+import { HelpMenu } from './components/Diagnostics';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
@@ -826,6 +827,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 data-testid="cmd-theme"
               />
             </Tooltip>
+            <HelpMenu settings={settings} onSettings={onSettings} hasProject={project !== null} />
           </header>
 
           <nav className={styles.nav}>

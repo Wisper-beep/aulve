@@ -22,6 +22,7 @@
  * Same rules as the other stores: serialized atomic writes, unreadable files
  * are never overwritten.
  */
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -77,10 +78,18 @@ export function interpretationRelativePath(briefId: string): string {
   return `${INTERPRETATIONS_DIR}/${interpretationFileName(briefId)}`;
 }
 
+/** What a direct write to an interpretation file did (for the activity history). */
+export type InterpretationObservation = 'revision' | 'restored' | 'removed' | 'rejected';
+
 export interface InterpretationStoreOptions {
   timeline: TimelineLookup;
   markers?: MarkerLookup;
   now?: () => string;
+  /**
+   * Told when a direct write was taken in (a new revision), had Aulve's own fields put back, was
+   * removed, or was not taken (with the error code). `key` is the same for the same file content.
+   */
+  observe?: (briefId: string, what: InterpretationObservation, key: string, code?: string) => void;
 }
 
 export interface InterpretationWrite {
@@ -224,9 +233,20 @@ async function syncLocked(project: OpenProject, briefId: string, options: Interp
   const file = interpretationPath(project.dir, briefId);
   const cache = cachePath(project.dir, briefId);
   const [text, cachedText] = await Promise.all([readFileOrNull(file), readFileOrNull(cache)]);
+  // Tell the observer (the activity history) what a direct write did; it never stops the sync.
+  const notify = (what: InterpretationObservation, code?: string) => {
+    try {
+      options.observe?.(briefId, what, `${what}:${briefId}:${createHash('sha1').update(text ?? cachedText ?? '').digest('hex')}`, code);
+    } catch {
+      // the observer's problem
+    }
+  };
   if (text === null) {
     // Removed: there is no interpretation any more.
-    if (cachedText !== null) await rm(cache, { force: true });
+    if (cachedText !== null) {
+      await rm(cache, { force: true });
+      notify('removed');
+    }
     await rm(interpretationErrorPath(project.dir, briefId), { force: true });
     return { interpretation: null, changed: cachedText !== null };
   }
@@ -257,21 +277,25 @@ async function syncLocked(project: OpenProject, briefId: string, options: Interp
       const first = nextRevision(briefId, null, content, { now, via: 'file', agent: written.agent, revision: written.revision, history: written.history });
       await store(project, first);
       await writeBriefStatusLocked(project, briefId, 'interpreted', now);
+      notify('revision');
       return { interpretation: first, changed: true };
     }
     if (sameJson(content, agentContent(previous))) {
       // Only fields Aulve owns changed (revision, history, feedback, ...): put them back.
       await store(project, previous);
+      notify('restored');
       return { interpretation: previous, changed: true };
     }
     refuseDone(brief);
     const next = nextRevision(briefId, previous, content, { now, via: 'file', agent: written.agent ?? previous.agent });
     await store(project, next);
     await writeBriefStatusLocked(project, briefId, 'interpreted', now);
+    notify('revision');
     return { interpretation: next, changed: true };
   } catch (e) {
     if (!isAulveError(e)) throw e;
     await reportRejected(project, briefId, e, now);
+    notify('rejected', e.code);
     return { interpretation: previous, rejected: e.toJSON(), changed: false };
   }
 }

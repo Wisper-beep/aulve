@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BrowserWindow, app, shell } from 'electron';
 import { AnalysisTasks } from './analysis/tasks.js';
+import { Diagnostics } from './diagnostics/index.js';
 import { EngineManager } from './engine/manager.js';
 import { type AppContext, EMPTY_UI, createAndRemember, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
+import { IPC } from '../shared/api.js';
 import { McpManager } from './mcp/manager.js';
 import { handleMediaProtocol, registerMediaScheme } from './media-protocol.js';
 import { absoluteMediaPath } from './project/media-store.js';
-import { engineDir, engineEnvDir, mcpTokenFile, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
+import { engineDir, engineEnvDir, logDir, mcpTokenFile, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
 import { SettingsStore } from './settings.js';
 import windowIcon from '../../resources/icon.png?asset';
 
@@ -81,10 +83,55 @@ async function main(): Promise<void> {
   });
 
   const ctx: AppContext = { settings, engine, tasks: new AnalysisTasks(engine), window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
+  // The run log and the activity history (docs/01-DESIGN.md section 8.5); not in the smoke run.
+  const diag = smokeMode
+    ? null
+    : new Diagnostics({
+        logDir: logDir(),
+        secret: () => ctx.mcp?.secret() ?? '',
+        detail: () => settings.get().logging.detail,
+        activityEnabled: () => settings.get().activity.enabled,
+        currentProject: () => ctx.currentProject?.dir ?? null,
+        taskLink: (taskId) => ctx.tasks.linkOf(taskId),
+        requestStartedTask: (rpcId) => ctx.tasks.takeRequest(rpcId),
+        settings: () => {
+          const s = settings.get();
+          return { language: s.language, theme: s.theme, recentProjects: s.recentProjects.length, engine: s.engine, mcp: s.mcp, logging: s.logging, activity: s.activity };
+        },
+        facts: () => ({
+          aulve: app.getVersion(),
+          electron: process.versions.electron,
+          chrome: process.versions.chrome,
+          node: process.versions.node,
+          platform: process.platform,
+          arch: process.arch,
+          engine: engine.getState().health ? { ...engine.getState().health } : null,
+        }),
+      });
+  ctx.diag = diag;
+  if (diag) {
+    await diag.init().catch(() => undefined);
+    engine.onLog((line) => diag.engineLog(line));
+    engine.onState((s) => diag.engineState(s));
+    ctx.tasks.onUpdate((t) => diag.task(t));
+    // Crashes of the main process: noted (and flushed) without changing what Electron does next.
+    process.on('uncaughtExceptionMonitor', (e) => {
+      diag.app('uncaught-exception', { message: e.message, stack: e.stack }, 'error');
+    });
+    process.on('unhandledRejection', (reason) => {
+      diag.app('unhandled-rejection', { message: reason instanceof Error ? reason.message : String(reason), ...(reason instanceof Error && { stack: reason.stack }) }, 'error');
+      console.error('Unhandled rejection:', reason);
+    });
+  }
   // AULVE_MCP_PORT overrides the port setting (0 picks a free port: tests, smoke).
   const portEnv = process.env.AULVE_MCP_PORT;
   const portOverride = smokeMode ? 0 : portEnv !== undefined && /^\d+$/.test(portEnv) ? Number(portEnv) : undefined;
-  ctx.mcp = new McpManager({ tokenFile: mcpTokenFile(), backend: mcpBackend(ctx), ...(portOverride !== undefined && { portOverride }) });
+  ctx.mcp = new McpManager({
+    tokenFile: mcpTokenFile(),
+    backend: mcpBackend(ctx),
+    ...(portOverride !== undefined && { portOverride }),
+    ...(diag && { onCall: (e) => diag.mcpCall(e), onRejected: (status, reason) => diag.mcpRejected(status, reason) }),
+  });
   registerIpc(ctx);
   handleMediaProtocol((id) => {
     const project = ctx.currentProject;
@@ -113,6 +160,7 @@ async function main(): Promise<void> {
 
   mainWindow = createWindow(settings.get().theme);
   mainWindow.on('closed', () => (mainWindow = undefined));
+  watchWindow(mainWindow, diag);
   void engine.start();
   void ctx.mcp.apply(settings.get().mcp);
 
@@ -129,11 +177,27 @@ async function main(): Promise<void> {
     stopping = true;
     event.preventDefault();
     ctx.watcher?.close();
-    void Promise.allSettled([engine.stop(), ctx.mcp?.stop()]).finally(() => app.quit());
+    diag?.app('quit');
+    void Promise.allSettled([engine.stop(), ctx.mcp?.stop()])
+      .then(() => diag?.flush())
+      .finally(() => app.quit());
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
+  });
+}
+
+/** Window crashes, hangs and errors (uncaught ones included) go to the run log. */
+function watchWindow(win: BrowserWindow, diag: Diagnostics | null): void {
+  if (!diag) return;
+  win.webContents.on('render-process-gone', (_e, details) => diag.window('gone', { reason: details.reason, exitCode: details.exitCode }, 'error'));
+  win.on('unresponsive', () => diag.window('unresponsive'));
+  win.on('responsive', () => diag.window('responsive', {}, 'info'));
+  win.webContents.on('console-message', (event) => {
+    const e = event as unknown as { level?: string | number; message?: string; lineNumber?: number; sourceId?: string };
+    if (e.level === 'error' || e.level === 3) diag.window('error', { message: e.message, source: e.sourceId, line: e.lineNumber }, 'error');
+    else if (e.level === 'warning' || e.level === 2) diag.window('warning', { message: e.message, source: e.sourceId, line: e.lineNumber }, 'debug');
   });
 }
 

@@ -35,7 +35,7 @@ import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
-import { getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
+import { type InterpretationStoreOptions, getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
 
 /** What the tools need from the app. */
 export interface McpBackend {
@@ -48,6 +48,10 @@ export interface McpBackend {
   importMedia(project: OpenProject, paths: string[], mode: ImportMode): Promise<ImportReport>;
   /** Name of the MCP client that last connected, recorded as the interpretation's author. */
   agentName(): string | undefined;
+  /** The client that last connected, as it named itself (for the activity history). */
+  agentClient?(): { name: string; version?: string } | undefined;
+  /** Told about direct writes to interpretation files that Aulve took in or put back. */
+  observeInterpretation?: InterpretationStoreOptions['observe'];
   /** Background analyses (shared with the window). */
   tasks: Pick<AnalysisTasks, 'start' | 'get' | 'list' | 'cancel' | 'wait'>;
   /** Probe facts of one media: summary, streams, analysis files. */
@@ -154,7 +158,16 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
     }
     return t;
   };
-  const storeOptions = (p: OpenProject) => ({ timeline: (id: string) => b.timeline(p, id), markers: (id: string) => b.markers(p, id) });
+  const storeOptions = (p: OpenProject) => ({
+    timeline: (id: string) => b.timeline(p, id),
+    markers: (id: string) => b.markers(p, id),
+    ...(b.observeInterpretation && { observe: b.observeInterpretation }),
+  });
+  // A task started by a call is tied to it, so the activity history records the task once.
+  const link = (extra: { requestId: string | number }) => {
+    const client = b.agentClient?.();
+    return { request: extra.requestId, ...(client && { client }) };
+  };
   /** The media's markers whose names match one of `groups` (listed group by group, each in time
    * order) with their addresses, at most MAX_LISTED_MARKERS; undefined before any analysis named some. */
   const listMarkers = async (p: OpenProject, id: string, groups: RegExp[]) => {
@@ -482,7 +495,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       run(async () => {
         const p = requireProject();
         const id = requireMedia(p, media);
-        const started = await b.tasks.start(p, { media: id, kind: 'scan', ...(params && { params }) }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'scan', ...(params && { params }) }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const view = taskView(t);
         if (t.state !== 'done') return view;
@@ -521,7 +534,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       run(async () => {
         const p = requireProject();
         const id = requireMedia(p, media);
-        const started = await b.tasks.start(p, { media: id, kind: 'audio', ...(params && { params }) }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'audio', ...(params && { params }) }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const view = taskView(t);
         if (t.state !== 'done') return view;
@@ -562,7 +575,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       run(async () => {
         const p = requireProject();
         const id = requireMedia(p, media);
-        const started = await b.tasks.start(p, { media: id, kind: 'sync', ...(params && { params }) }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'sync', ...(params && { params }) }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const view = taskView(t);
         if (t.state !== 'done' || !t.result) return view;
@@ -651,7 +664,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
           params.pick = 'at';
           params.frames = [...frames].sort((x, y) => x - y);
         } else params.pick = pick;
-        const started = await b.tasks.start(p, { media: id, kind: 'frames', params }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'frames', params }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const taskInfo = taskView(t);
         if (t.state !== 'done' || !t.result) return textResult(taskInfo);
@@ -728,7 +741,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
           const r = resolveAddress(other_start, { media: ctx, mediaById: { [otherId]: ctx } });
           params.offsetMs = Math.round((frameSeconds(otl, r.start) - startSeconds) * 1e6) / 1e3;
         } else if (offset_ms !== undefined) params.offsetMs = offset_ms;
-        const started = await b.tasks.start(p, { media: id, kind: 'compare', params }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'compare', params }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const { params: _resolved, ...taskInfo } = taskView(t); // the resolved params carry file paths
         if (t.state !== 'done' || !t.result) return textResult({ ...taskInfo, params });
@@ -812,7 +825,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         }
         if (end - start + 1 > MAX_TRACK_FRAMES) end = start + MAX_TRACK_FRAMES - 1;
         const params = { box: [region.x, region.y, region.w, region.h], start, end, fit, label: `${id}@` };
-        const started = await b.tasks.start(p, { media: id, kind: 'track', params }, 'agent');
+        const started = await b.tasks.start(p, { media: id, kind: 'track', params }, 'agent', link(extra));
         const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
         const taskInfo = taskView(t);
         if (t.state !== 'done' || !t.result) return textResult(taskInfo);

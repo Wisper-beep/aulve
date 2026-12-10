@@ -25,6 +25,8 @@ const SettingsSchema = z.object({
       port: z.number().int().min(1024).max(65535).catch(DEFAULT_MCP_PORT),
     })
     .catch({ enabled: true, port: DEFAULT_MCP_PORT }),
+  logging: z.object({ detail: z.enum(['standard', 'verbose']).catch('standard') }).catch({ detail: 'standard' }),
+  activity: z.object({ enabled: z.boolean().catch(true) }).catch({ enabled: true }),
 });
 
 export function defaultLanguage(locale: string): Language {
@@ -42,11 +44,26 @@ export class SettingsStore {
   }
 
   static async load(file: string, locale: string): Promise<SettingsStore> {
-    const defaults: Settings = { language: defaultLanguage(locale), theme: 'dark', recentProjects: [], engine: {}, mcp: { enabled: true, port: DEFAULT_MCP_PORT } };
+    const defaults: Settings = {
+      language: defaultLanguage(locale),
+      theme: 'dark',
+      recentProjects: [],
+      engine: {},
+      mcp: { enabled: true, port: DEFAULT_MCP_PORT },
+      logging: { detail: 'standard' },
+      activity: { enabled: true },
+    };
     let loaded = defaults;
     try {
       const raw: unknown = JSON.parse(await readFile(file, 'utf8'));
-      const parsed = SettingsSchema.safeParse({ ...defaults, ...(raw as object), mcp: { ...defaults.mcp, ...((raw as { mcp?: object }).mcp ?? {}) } });
+      const r = raw as { mcp?: object; logging?: object; activity?: object };
+      const parsed = SettingsSchema.safeParse({
+        ...defaults,
+        ...(raw as object),
+        mcp: { ...defaults.mcp, ...(r.mcp ?? {}) },
+        logging: { ...defaults.logging, ...(r.logging ?? {}) },
+        activity: { ...defaults.activity, ...(r.activity ?? {}) },
+      });
       if (parsed.success) loaded = stripUndefined(parsed.data);
     } catch {
       // first run or unreadable file: keep defaults
@@ -59,11 +76,13 @@ export class SettingsStore {
   }
 
   async update(patch: SettingsPatch): Promise<Settings> {
-    const next: Settings = { ...this.settings, engine: { ...this.settings.engine }, mcp: { ...this.settings.mcp } };
+    const next: Settings = { ...this.settings, engine: { ...this.settings.engine }, mcp: { ...this.settings.mcp }, logging: { ...this.settings.logging }, activity: { ...this.settings.activity } };
     if (patch.language) next.language = patch.language;
     if (patch.theme) next.theme = patch.theme;
     if (patch.engine) next.engine = stripUndefined({ ...next.engine, ...patch.engine });
     if (patch.mcp) next.mcp = SettingsSchema.shape.mcp.parse({ ...next.mcp, ...patch.mcp });
+    if (patch.logging) next.logging = SettingsSchema.shape.logging.parse({ ...next.logging, ...patch.logging });
+    if (patch.activity) next.activity = SettingsSchema.shape.activity.parse({ ...next.activity, ...patch.activity });
     return this.replace(next);
   }
 

@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
@@ -6,13 +8,14 @@ export { EMPTY_UI } from './ui-state.js';
 import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
 import { listAnalysisResults, loadResultImage, readResultByFile } from './analysis/catalog.js';
 import type { AnalysisTasks } from './analysis/tasks.js';
+import type { Diagnostics } from './diagnostics/index.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
 import type { McpBackend } from './mcp/tools.js';
 import { type ProjectWatcher, watchProject } from './project/watcher.js';
 import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, syncBriefs, updateBrief } from './project/brief-store.js';
-import { readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
+import { type InterpretationStoreOptions, readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { fetchIntoProject } from './project/media-fetch.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline, probeMedia } from './project/media-store.js';
@@ -29,11 +32,26 @@ export interface AppContext {
   ui: UiState;
   mcp: McpManager | null;
   watcher: ProjectWatcher | null;
+  /** The run log, the activity history and the diagnostics package (null in unit tests and smoke runs). */
+  diag?: Diagnostics | null;
 }
 
-/** Timelines and scan markers for the project stores. */
-export function storeOptionsFor(project: OpenProject): StoreOptions {
-  return { timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline, markers: (mediaId) => loadMarkers(project, mediaId) };
+/** Direct writes to interpretation files, as the activity history sees them (who wrote them is not known). */
+export function interpretationObserver(ctx: AppContext, projectDir: () => string | null): InterpretationStoreOptions['observe'] {
+  return (briefId, what, key, code) => {
+    const dir = projectDir();
+    if (!dir) return;
+    ctx.diag?.observed(dir, `interpretation.file-${what}`, { brief: briefId }, what === 'restored' ? 'restored' : what === 'rejected' ? 'rejected' : 'ok', key, code);
+  };
+}
+
+/** Timelines and scan markers for the project stores (and, with ctx, the observer of direct writes). */
+export function storeOptionsFor(project: OpenProject, ctx?: AppContext): StoreOptions & Pick<InterpretationStoreOptions, 'observe'> {
+  return {
+    timeline: async (mediaId) => (await loadTimeline(project, mediaId)).timeline,
+    markers: (mediaId) => loadMarkers(project, mediaId),
+    ...(ctx?.diag && { observe: interpretationObserver(ctx, () => project.dir) }),
+  };
 }
 
 /** Switch the open project: watch its folders for changes made outside the app. */
@@ -44,10 +62,11 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   // Analyses of the previous project are of no use now.
   ctx.tasks.cancelOthers(project?.dir ?? null);
   ctx.ui = { ...EMPTY_UI };
+  ctx.diag?.project(project);
   if (!project) return;
   // Interpretation files an agent wrote directly are taken in like MCP writes before the window hears of them.
   const syncInterp = (briefId: string | null) => {
-    void syncInterpretations(project, briefId, storeOptionsFor(project))
+    void syncInterpretations(project, briefId, storeOptionsFor(project, ctx))
       .then((changed) => {
         if (changed.length > 0 && ctx.currentProject === project) ctx.window()?.webContents.send(IPC.briefsChangedEvent);
       })
@@ -58,7 +77,7 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   };
   // Brief files edited outside the app keep the status Aulve gave them (brief-store.ts).
   const syncBriefFiles = () => {
-    void syncBriefs(project)
+    void syncBriefs(project, (id, what, key) => ctx.diag?.observed(project.dir, `brief.file-${what}`, { brief: id }, what === 'restored' ? 'restored' : 'ok', key))
       .catch(() => undefined)
       .finally(() => {
         if (ctx.currentProject === project) ctx.window()?.webContents.send(IPC.briefsChangedEvent);
@@ -85,6 +104,11 @@ export function mcpBackend(ctx: AppContext): McpBackend {
     listMedia: (project) => listMedia(project),
     importMedia: (project, paths, mode) => importMedia(project, paths, mode, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
     agentName: () => ctx.mcp?.getState().client?.name,
+    agentClient: () => {
+      const c = ctx.mcp?.getState().client;
+      return c ? { name: c.name, ...(c.version && { version: c.version }) } : undefined;
+    },
+    observeInterpretation: interpretationObserver(ctx, () => ctx.currentProject?.dir ?? null),
     tasks: ctx.tasks,
     probe: (project, mediaId) => probeMedia(project, mediaId, (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
     markers: (project, mediaId) => loadMarkers(project, mediaId),
@@ -107,6 +131,11 @@ async function asResult<T>(work: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
+function requireDiag(ctx: AppContext): Diagnostics {
+  if (!ctx.diag) throw new AulveError('E_NO_DIAGNOSTICS', 'Diagnostics are not available', 'Restart Aulve.');
+  return ctx.diag;
+}
+
 export function notifyProjectChanged(ctx: AppContext): void {
   ctx.window()?.webContents.send(IPC.projectChangedEvent, ctx.currentProject);
 }
@@ -116,6 +145,7 @@ async function importAndNotify(ctx: AppContext, paths: string[], mode: ImportMod
     importMedia(requireProject(ctx), paths, mode === 'copy' ? 'copy' : 'link', (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs)),
   );
   if (result.ok && result.value.added.length > 0) notifyProjectChanged(ctx);
+  if (result.ok) ctx.diag?.ui('media.import', { count: result.value.added.length }, { detail: { mode: mode === 'copy' ? 'copy' : 'link', duplicates: result.value.duplicates.length, failed: result.value.failed.length } });
   return result;
 }
 
@@ -141,6 +171,7 @@ export async function openAndRemember(ctx: AppContext, dir: string): Promise<Res
   const result = await asResult(() => openProject(dir));
   if (result.ok) {
     setCurrentProject(ctx, result.value);
+    ctx.diag?.ui('project.open', undefined, { dir: result.value.dir });
     await ctx.settings.addRecent(result.value.dir);
   }
   return result;
@@ -150,13 +181,28 @@ export async function createAndRemember(ctx: AppContext, dir: string): Promise<R
   const result = await asResult(() => createProject(dir, { appVersion: app.getVersion() }));
   if (result.ok) {
     setCurrentProject(ctx, result.value);
+    ctx.diag?.ui('project.create', undefined, { dir: result.value.dir });
     await ctx.settings.addRecent(result.value.dir);
   }
   return result;
 }
 
 export function registerIpc(ctx: AppContext): void {
-  ipcMain.handle(IPC.appInfo, (): AppInfo => ({
+  // Every handler goes through here: errors given back to the window go to the app log.
+  const handle = (channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: never[]) => unknown) => {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+      try {
+        const r = await (listener as (e: Electron.IpcMainInvokeEvent, ...a: unknown[]) => unknown)(event, ...args);
+        if (r && typeof r === 'object' && (r as { ok?: unknown }).ok === false) ctx.diag?.ipcError(channel, (r as { error: { code: string; message: string } }).error);
+        return r;
+      } catch (e) {
+        ctx.diag?.ipcError(channel, { code: 'E_THROWN', message: e instanceof Error ? e.message : String(e) });
+        throw e;
+      }
+    });
+  };
+
+  handle(IPC.appInfo, (): AppInfo => ({
     version: app.getVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
@@ -167,8 +213,43 @@ export function registerIpc(ctx: AppContext): void {
     userData: app.getPath('userData'),
   }));
 
-  ipcMain.handle(IPC.settingsGet, () => ctx.settings.get());
-  ipcMain.handle(IPC.settingsUpdate, async (_e, patch: SettingsPatch) => {
+  handle(IPC.diagPrepareExport, (_e, range: unknown) =>
+    asResult(async () => {
+      const diag = requireDiag(ctx);
+      await diag.flush();
+      const p = ctx.currentProject;
+      const r = range === 'previous' || range === '24h' || range === '7d' ? range : 'current';
+      return diag.exports.prepare({ range: r, projects: p ? [{ dir: p.dir, name: p.manifest.name }] : [], language: ctx.settings.get().language === 'zh-CN' ? 'zh' : 'en' });
+    }),
+  );
+  handle(IPC.diagPreviewExport, (_e, exportId: string, itemId: string) => asResult(async () => requireDiag(ctx).exports.preview(String(exportId), String(itemId))));
+  handle(IPC.diagSaveExport, (_e, exportId: string, included: string[]) =>
+    asResult(async () => {
+      const built = requireDiag(ctx).exports.build(String(exportId), Array.isArray(included) ? included.map(String) : []);
+      const win = ctx.window();
+      const options: Electron.SaveDialogOptions = { defaultPath: join(app.getPath('documents'), built.name), filters: [{ name: 'Zip', extensions: ['zip'] }] };
+      const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) return null;
+      await writeFile(picked.filePath, built.data);
+      ctx.diag?.app('diagnostics-exported', { files: built.files, bytes: built.data.length });
+      shell.showItemInFolder(picked.filePath);
+      return { path: picked.filePath, files: built.files, bytes: built.data.length };
+    }),
+  );
+  handle(IPC.diagRevealLogs, async () => {
+    if (ctx.diag) await shell.openPath(ctx.diag.log.dir);
+  });
+  handle(IPC.diagClearActivity, () =>
+    asResult(async () => {
+      const p = requireProject(ctx);
+      await requireDiag(ctx).activity.clear(p.dir);
+      ctx.diag?.ui('activity.clear');
+      return null;
+    }),
+  );
+
+  handle(IPC.settingsGet, () => ctx.settings.get());
+  handle(IPC.settingsUpdate, async (_e, patch: SettingsPatch) => {
     const next = await ctx.settings.update(patch);
     if (patch?.mcp) await ctx.mcp?.apply(next.mcp); // e.g. a new port restarts the server
     return next;
@@ -180,12 +261,12 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   // MCP server: state, on/off, setup text (the token goes to the clipboard only), new token.
-  ipcMain.handle(IPC.mcpState, () => ctx.mcp?.getState());
-  ipcMain.handle(IPC.mcpSetEnabled, async (_e, enabled: boolean) => {
+  handle(IPC.mcpState, () => ctx.mcp?.getState());
+  handle(IPC.mcpSetEnabled, async (_e, enabled: boolean) => {
     const next = await ctx.settings.update({ mcp: { enabled: enabled === true } });
     return ctx.mcp?.apply(next.mcp);
   });
-  ipcMain.handle(IPC.mcpCopySetup, (_e, kind: McpSetupKind) =>
+  handle(IPC.mcpCopySetup, (_e, kind: McpSetupKind) =>
     asResult(async () => {
       if (!ctx.mcp) throw new AulveError('E_MCP_NOT_RUNNING', 'The MCP server is not running');
       const s = ctx.mcp.setup(kind === 'json' ? 'json' : 'claude-code');
@@ -193,10 +274,10 @@ export function registerIpc(ctx: AppContext): void {
       return { masked: s.masked };
     }),
   );
-  ipcMain.handle(IPC.mcpRegenerateToken, () => ctx.mcp?.regenerateToken());
+  handle(IPC.mcpRegenerateToken, () => ctx.mcp?.regenerateToken());
   ctx.mcp?.onState((state) => ctx.window()?.webContents.send(IPC.mcpStateEvent, state));
 
-  ipcMain.handle(IPC.projectCreateInteractive, async () => {
+  handle(IPC.projectCreateInteractive, async () => {
     const win = ctx.window();
     const options: Electron.OpenDialogOptions = {
       title: ctx.settings.get().language === 'zh-CN' ? '选择一个空文件夹作为新项目' : 'Choose an empty folder for the new project',
@@ -208,7 +289,7 @@ export function registerIpc(ctx: AppContext): void {
     return createAndRemember(ctx, dir);
   });
 
-  ipcMain.handle(IPC.projectOpenInteractive, async () => {
+  handle(IPC.projectOpenInteractive, async () => {
     const win = ctx.window();
     const options: Electron.OpenDialogOptions = {
       title: ctx.settings.get().language === 'zh-CN' ? '打开项目文件夹' : 'Open a project folder',
@@ -220,14 +301,14 @@ export function registerIpc(ctx: AppContext): void {
     return openAndRemember(ctx, dir);
   });
 
-  ipcMain.handle(IPC.projectOpen, (_e, dir: string) => openAndRemember(ctx, String(dir)));
-  ipcMain.handle(IPC.projectCurrent, () => ctx.currentProject);
-  ipcMain.handle(IPC.projectReveal, async (_e, dir: string) => {
+  handle(IPC.projectOpen, (_e, dir: string) => openAndRemember(ctx, String(dir)));
+  handle(IPC.projectCurrent, () => ctx.currentProject);
+  handle(IPC.projectReveal, async (_e, dir: string) => {
     await shell.openPath(String(dir));
   });
-  ipcMain.handle(IPC.projectForgetRecent, (_e, dir: string) => ctx.settings.removeRecent(String(dir)));
+  handle(IPC.projectForgetRecent, (_e, dir: string) => ctx.settings.removeRecent(String(dir)));
 
-  ipcMain.handle(IPC.mediaImportInteractive, async (_e, mode: ImportMode) => {
+  handle(IPC.mediaImportInteractive, async (_e, mode: ImportMode) => {
     if (!ctx.currentProject) return asResult(async () => requireProject(ctx));
     const win = ctx.window();
     const zh = ctx.settings.get().language === 'zh-CN';
@@ -243,13 +324,13 @@ export function registerIpc(ctx: AppContext): void {
     if (picked.canceled || picked.filePaths.length === 0) return null;
     return importAndNotify(ctx, picked.filePaths, mode);
   });
-  ipcMain.handle(IPC.mediaImportFiles, (_e, paths: unknown, mode: ImportMode) => {
+  handle(IPC.mediaImportFiles, (_e, paths: unknown, mode: ImportMode) => {
     const list = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
     return importAndNotify(ctx, list, mode);
   });
   // One link download at a time; cancelling kills the engine's download process.
   let fetching: AbortController | null = null;
-  ipcMain.handle(IPC.mediaFetchUrl, async (_e, input: unknown) => {
+  handle(IPC.mediaFetchUrl, async (_e, input: unknown) => {
     if (fetching) return asResult(() => Promise.reject(new AulveError('E_FETCH_BUSY', 'A download is already running', 'Wait for it to finish, or cancel it.')));
     const controller = new AbortController();
     fetching = controller;
@@ -266,26 +347,38 @@ export function registerIpc(ctx: AppContext): void {
         }),
       );
       if (result.ok && result.value.added.length > 0) notifyProjectChanged(ctx);
+      const host = (() => {
+        try {
+          return new URL(findShareUrl(typeof (input as { url?: unknown })?.url === 'string' ? (input as { url: string }).url : '') ?? '').hostname;
+        } catch {
+          return '';
+        }
+      })();
+      ctx.diag?.ui(
+        'media.fetch',
+        result.ok ? { count: result.value.added.length, ...(result.value.added[0] && { media: result.value.added[0].ref.id }) } : undefined,
+        { ...(!result.ok && { result: 'error' as const, error: { code: result.error.code } }), detail: { host, ...(result.ok && result.value.site && { site: result.value.site }) } },
+      );
       return result;
     } finally {
       if (fetching === controller) fetching = null;
     }
   });
-  ipcMain.handle(IPC.mediaFetchCancel, () => {
+  handle(IPC.mediaFetchCancel, () => {
     fetching?.abort();
   });
-  ipcMain.handle(IPC.mediaList, () => asResult(() => listMedia(requireProject(ctx))));
+  handle(IPC.mediaList, () => asResult(() => listMedia(requireProject(ctx))));
 
   // Background analyses. Updates of the open project's tasks go to the window (from the app or an agent).
-  ipcMain.handle(IPC.analysisList, () => (ctx.currentProject ? ctx.tasks.list(ctx.currentProject.dir) : []));
-  ipcMain.handle(IPC.analysisStart, (_e, request: AnalysisRequest) =>
+  handle(IPC.analysisList, () => (ctx.currentProject ? ctx.tasks.list(ctx.currentProject.dir) : []));
+  handle(IPC.analysisStart, (_e, request: AnalysisRequest) =>
     asResult(() => ctx.tasks.start(requireProject(ctx), { media: String(request?.media), kind: String(request?.kind), params: request?.params && typeof request.params === 'object' ? request.params : {} }, 'app')),
   );
-  ipcMain.handle(IPC.analysisCancel, (_e, taskId: string) => asResult(() => ctx.tasks.cancel(String(taskId))));
-  ipcMain.handle(IPC.analysisResult, async (_e, mediaId: string, kind: string) =>
+  handle(IPC.analysisCancel, (_e, taskId: string) => asResult(() => ctx.tasks.cancel(String(taskId))));
+  handle(IPC.analysisResult, async (_e, mediaId: string, kind: string) =>
     ctx.currentProject ? loadAnalysisResult(ctx.currentProject, String(mediaId), String(kind)) : null,
   );
-  ipcMain.handle(IPC.analysisImage, async (_e, taskId: string, name: string) => {
+  handle(IPC.analysisImage, async (_e, taskId: string, name: string) => {
     if (!ctx.currentProject) return null;
     try {
       return await loadTaskImage(ctx.currentProject, ctx.tasks.get(String(taskId)), String(name));
@@ -293,56 +386,68 @@ export function registerIpc(ctx: AppContext): void {
       return null; // a task forgotten after an engine restart
     }
   });
-  ipcMain.handle(IPC.analysisCatalog, async (_e, mediaId?: string) =>
+  handle(IPC.analysisCatalog, async (_e, mediaId?: string) =>
     ctx.currentProject ? listAnalysisResults(ctx.currentProject, typeof mediaId === 'string' ? mediaId : undefined) : [],
   );
-  ipcMain.handle(IPC.analysisRead, async (_e, file: string) => (ctx.currentProject ? readResultByFile(ctx.currentProject, String(file)) : null));
-  ipcMain.handle(IPC.analysisResultImage, async (_e, file: string, name: string) =>
+  handle(IPC.analysisRead, async (_e, file: string) => (ctx.currentProject ? readResultByFile(ctx.currentProject, String(file)) : null));
+  handle(IPC.analysisResultImage, async (_e, file: string, name: string) =>
     ctx.currentProject ? loadResultImage(ctx.currentProject, String(file), String(name)) : null,
   );
   ctx.tasks.onUpdate((task) => {
     if (ctx.currentProject && task.meta.project === ctx.currentProject.dir) ctx.window()?.webContents.send(IPC.analysisTaskEvent, task);
   });
-  ipcMain.handle(IPC.mediaTimeline, (_e, id: string) => asResult(() => loadTimeline(requireProject(ctx), String(id))));
-  ipcMain.handle(IPC.mediaPeaks, (_e, id: string) =>
+  handle(IPC.mediaTimeline, (_e, id: string) => asResult(() => loadTimeline(requireProject(ctx), String(id))));
+  handle(IPC.mediaPeaks, (_e, id: string) =>
     asResult(() => loadPeaks(requireProject(ctx), String(id), (method, params, timeoutMs) => ctx.engine.request(method, params, timeoutMs))),
   );
 
   // Annotations. Every successful write tells the renderer which media changed.
   const annotationOptions = storeOptionsFor;
-  const annotationWrite = async (work: (project: OpenProject) => Promise<Annotation>): Promise<Result<Annotation>> => {
+  const annotationWrite = async (action: string, work: (project: OpenProject) => Promise<Annotation>): Promise<Result<Annotation>> => {
     const result = await asResult(() => work(requireProject(ctx)));
-    if (result.ok) ctx.window()?.webContents.send(IPC.annotationsChangedEvent, result.value.media);
+    if (result.ok) {
+      ctx.window()?.webContents.send(IPC.annotationsChangedEvent, result.value.media);
+      ctx.diag?.ui(action, { media: result.value.media, annotation: result.value.id });
+    }
     return result;
   };
-  ipcMain.handle(IPC.annotationsList, (_e, mediaId?: string) =>
+  handle(IPC.annotationsList, (_e, mediaId?: string) =>
     asResult(() => listAnnotations(requireProject(ctx), typeof mediaId === 'string' ? mediaId : undefined)),
   );
-  ipcMain.handle(IPC.annotationsAdd, (_e, input: unknown) => annotationWrite((p) => addAnnotation(p, input, annotationOptions(p))));
-  ipcMain.handle(IPC.annotationsUpdate, (_e, id: string, patch: unknown) => annotationWrite((p) => updateAnnotation(p, String(id), patch, annotationOptions(p))));
-  ipcMain.handle(IPC.annotationsRemove, (_e, id: string) => annotationWrite((p) => removeAnnotation(p, String(id))));
-  ipcMain.handle(IPC.annotationsRestore, (_e, annotation: unknown) => annotationWrite((p) => restoreAnnotation(p, annotation)));
+  handle(IPC.annotationsAdd, (_e, input: unknown) => annotationWrite('annotation.add', (p) => addAnnotation(p, input, annotationOptions(p))));
+  handle(IPC.annotationsUpdate, (_e, id: string, patch: unknown) => annotationWrite('annotation.update', (p) => updateAnnotation(p, String(id), patch, annotationOptions(p))));
+  handle(IPC.annotationsRemove, (_e, id: string) => annotationWrite('annotation.remove', (p) => removeAnnotation(p, String(id))));
+  handle(IPC.annotationsRestore, (_e, annotation: unknown) => annotationWrite('annotation.restore', (p) => restoreAnnotation(p, annotation)));
 
   // Briefs. "Send" marks a draft as sent and copies the guidance text for the harness.
   const briefsChanged = () => ctx.window()?.webContents.send(IPC.briefsChangedEvent);
-  ipcMain.handle(IPC.briefsList, () => asResult(() => listBriefs(requireProject(ctx))));
-  ipcMain.handle(IPC.briefsCreate, async (_e, input: unknown) => {
+  handle(IPC.briefsList, () => asResult(() => listBriefs(requireProject(ctx))));
+  handle(IPC.briefsCreate, async (_e, input: unknown) => {
     const result = await asResult(() => {
       const p = requireProject(ctx);
       return createBrief(p, input, annotationOptions(p));
     });
-    if (result.ok) briefsChanged();
+    if (result.ok) {
+      briefsChanged();
+      ctx.diag?.ui('brief.create', { brief: result.value.id });
+    }
     return result;
   });
-  ipcMain.handle(IPC.briefsUpdate, async (_e, id: string, patch: unknown) => {
+  handle(IPC.briefsUpdate, async (_e, id: string, patch: unknown) => {
     const result = await asResult(() => {
       const p = requireProject(ctx);
       return updateBrief(p, String(id), patch, annotationOptions(p));
     });
-    if (result.ok) briefsChanged();
+    if (result.ok) {
+      briefsChanged();
+      const fields = patch && typeof patch === 'object' ? Object.keys(patch) : [];
+      const status = (patch as { status?: unknown } | null)?.status;
+      const action = status === 'done' ? 'brief.done' : status === 'sent' || status === 'draft' ? 'brief.reopen' : 'brief.edit';
+      ctx.diag?.ui(action, { brief: result.value.id }, { detail: { fields, status: result.value.status } });
+    }
     return result;
   });
-  ipcMain.handle(IPC.briefsSend, async (_e, id: string) => {
+  handle(IPC.briefsSend, async (_e, id: string) => {
     const result = await asResult(async () => {
       const p = requireProject(ctx);
       const brief = await markBriefSent(p, String(id), annotationOptions(p));
@@ -351,32 +456,38 @@ export function registerIpc(ctx: AppContext): void {
       clipboard.writeText(guidance);
       return { brief, guidance, path: briefPath(p.dir, brief.id) };
     });
-    if (result.ok) briefsChanged();
-    return result;
-  });
-
-  // Interpretations: the agent writes them over MCP (or as files); the person responds here.
-  ipcMain.handle(IPC.interpretationsGet, (_e, briefId: string) =>
-    asResult(async () => {
-      const p = requireProject(ctx);
-      return readInterpretation(p, String(briefId), storeOptionsFor(p));
-    }),
-  );
-  ipcMain.handle(IPC.interpretationsRespond, async (_e, briefId: string, feedback: unknown) => {
-    const result = await asResult(async () => {
-      const p = requireProject(ctx);
-      return (await writeFeedback(p, String(briefId), feedback, storeOptionsFor(p))).interpretation;
-    });
     if (result.ok) {
-      ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, String(briefId));
       briefsChanged();
+      ctx.diag?.ui('brief.send', { brief: result.value.brief.id }, { detail: { status: result.value.brief.status } });
     }
     return result;
   });
 
-  ipcMain.handle(IPC.engineState, () => ctx.engine.getState());
-  ipcMain.handle(IPC.engineLogs, () => ctx.engine.getLogs());
-  ipcMain.handle(IPC.engineRestart, async () => {
+  // Interpretations: the agent writes them over MCP (or as files); the person responds here.
+  handle(IPC.interpretationsGet, (_e, briefId: string) =>
+    asResult(async () => {
+      const p = requireProject(ctx);
+      return readInterpretation(p, String(briefId), storeOptionsFor(p, ctx));
+    }),
+  );
+  handle(IPC.interpretationsRespond, async (_e, briefId: string, feedback: unknown) => {
+    const result = await asResult(async () => {
+      const p = requireProject(ctx);
+      return (await writeFeedback(p, String(briefId), feedback, storeOptionsFor(p, ctx))).interpretation;
+    });
+    if (result.ok) {
+      ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, String(briefId));
+      briefsChanged();
+      const decision = (feedback as { decision?: unknown } | null)?.decision;
+      const action = decision === 'confirmed' ? 'interpretation.confirm' : decision === 'rejected' ? 'interpretation.reject' : 'interpretation.revise';
+      ctx.diag?.ui(action, { brief: String(briefId) }, { detail: { revision: result.value.revision } });
+    }
+    return result;
+  });
+
+  handle(IPC.engineState, () => ctx.engine.getState());
+  handle(IPC.engineLogs, () => ctx.engine.getLogs());
+  handle(IPC.engineRestart, async () => {
     void ctx.engine.restart();
   });
 

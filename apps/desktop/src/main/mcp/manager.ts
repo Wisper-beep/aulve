@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { AulveError } from '@aulve/core';
 import type { McpSetupKind, McpState } from '../../shared/api.js';
+import { type McpCallEntry, callEntries } from './call-log.js';
 import { type McpHttpHandle, type McpRequestInfo, startMcpHttp } from './http.js';
 import { type McpBackend, createAulveMcpServer } from './tools.js';
 
@@ -41,6 +42,10 @@ export interface McpManagerOptions {
   backend: McpBackend;
   /** Overrides the port setting (AULVE_MCP_PORT; 0 picks a free port, for tests). */
   portOverride?: number;
+  /** Every request with an id, after it was answered (the call log). */
+  onCall?: (entry: McpCallEntry) => void;
+  /** A request refused before it reached the server. */
+  onRejected?: (status: number, reason: string) => void;
 }
 
 export class McpManager {
@@ -90,6 +95,11 @@ export class McpManager {
     return this.handle?.url;
   }
 
+  /** The token, for redacting logs only. */
+  secret(): string {
+    return this.token;
+  }
+
   private async applyNow(settings: { enabled: boolean; port: number }): Promise<McpState> {
     const port = this.o.portOverride ?? settings.port;
     if (this.handle && (!settings.enabled || (this.o.portOverride === undefined && this.handle.port !== port))) {
@@ -109,6 +119,12 @@ export class McpManager {
         token: () => this.token,
         createServer: () => createAulveMcpServer(this.o.backend),
         onRequest: (info) => this.record(info),
+        onExchange: (x) => {
+          if (!this.o.onCall) return;
+          const known = this.state.client ? { name: this.state.client.name, ...(this.state.client.version && { version: this.state.client.version }) } : undefined;
+          for (const entry of callEntries(x, this.pendingClient ?? known)) this.o.onCall(entry);
+        },
+        onRejected: (status, reason) => this.o.onRejected?.(status, reason),
       });
       this.set({ phase: 'listening', url: this.handle.url, port: this.handle.port });
     } catch (e) {

@@ -248,7 +248,9 @@ describe('direct writes mean the same as MCP writes', () => {
 
   it('a sweep takes in files written while the app was closed', async () => {
     await direct('b-0001', { schema: 'aulve.interp/1', brief: 'b-0001', summary: '离线写的' });
-    expect(await syncInterpretations(project, null, options)).toEqual(['b-0001']);
+    const seen: string[] = [];
+    expect(await syncInterpretations(project, null, { ...options, observe: (b, what) => seen.push(`${b}:${what}`) })).toEqual(['b-0001']);
+    expect(seen).toEqual(['b-0001:revision']);
     expect((await getBrief(project, 'b-0001')).status).toBe('interpreted');
     expect(await syncInterpretations(project, null, options)).toEqual([]);
   });

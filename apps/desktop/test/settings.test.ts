@@ -24,7 +24,15 @@ describe('settings', () => {
     const file = join(dir, 'settings.json');
     await writeFile(file, JSON.stringify({ theme: 'purple', language: 'zh-CN', recentProjects: 'nope' }));
     const store = await SettingsStore.load(file, 'en-US');
-    expect(store.get()).toEqual({ language: 'zh-CN', theme: 'dark', recentProjects: [], engine: {}, mcp: { enabled: true, port: 47821 } });
+    expect(store.get()).toEqual({
+      language: 'zh-CN',
+      theme: 'dark',
+      recentProjects: [],
+      engine: {},
+      mcp: { enabled: true, port: 47821 },
+      logging: { detail: 'standard' },
+      activity: { enabled: true },
+    });
 
     await store.update({ theme: 'light', engine: { defaultIndex: 'https://mirror.example/simple' } });
     await store.addRecent('C:\\a');
@@ -37,6 +45,8 @@ describe('settings', () => {
       recentProjects: ['C:\\a', 'C:\\b'],
       engine: { defaultIndex: 'https://mirror.example/simple' },
       mcp: { enabled: true, port: 47821 },
+      logging: { detail: 'standard' },
+      activity: { enabled: true },
     });
     expect(JSON.parse(await readFile(file, 'utf8')).theme).toBe('light');
   });
@@ -48,5 +58,17 @@ describe('settings', () => {
     expect(store.get().mcp).toEqual({ enabled: false, port: 47821 });
     await store.update({ mcp: { port: 50123 } });
     expect((await SettingsStore.load(file, 'en-US')).get().mcp).toEqual({ enabled: false, port: 50123 });
+  });
+
+  it('keeps the log detail and the activity switch, repairing invalid values', async () => {
+    const file = join(dir, 'settings.json');
+    await writeFile(file, JSON.stringify({ logging: { detail: 'everything' }, activity: { enabled: 'yes' } }));
+    const store = await SettingsStore.load(file, 'en-US');
+    expect(store.get().logging).toEqual({ detail: 'standard' });
+    expect(store.get().activity).toEqual({ enabled: true });
+    await store.update({ logging: { detail: 'verbose' }, activity: { enabled: false } });
+    const reloaded = (await SettingsStore.load(file, 'en-US')).get();
+    expect(reloaded.logging).toEqual({ detail: 'verbose' });
+    expect(reloaded.activity).toEqual({ enabled: false });
   });
 });

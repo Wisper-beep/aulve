@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { McpState } from '../src/shared/api.js';
 import { isAllowedOrigin, isAuthorized, isLoopbackHost } from '../src/main/mcp/http.js';
 import { McpManager, setupText } from '../src/main/mcp/manager.js';
+import type { McpCallEntry } from '../src/main/mcp/call-log.js';
 import type { McpBackend } from '../src/main/mcp/tools.js';
 import { AnalysisTasks } from '../src/main/analysis/tasks.js';
 import { FakeTaskEngine } from './fake-task-engine.js';
@@ -119,6 +120,34 @@ describe('MCP server', () => {
     await client.close();
     expect(manager.getState()).toMatchObject({ calls: 1, client: { name: 'claude-code', version: '9.9.9' } });
     expect(states.some((s) => s.phase === 'starting')).toBe(true);
+  });
+
+  it('logs every call with its client, arguments and outcome, and the refused requests', async () => {
+    await manager.stop();
+    const calls: McpCallEntry[] = [];
+    const refused: Array<[number, string]> = [];
+    manager = new McpManager({ tokenFile: join(dir, 'mcp-token'), backend, portOverride: 0, onCall: (e) => calls.push(e), onRejected: (s, r) => refused.push([s, r]) });
+    const { url } = await manager.apply({ enabled: true, port: 0 });
+    const client = new Client({ name: 'some-client', version: '3.1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(url!), { requestInit: { headers: { Authorization: tokenOf(manager) } } }));
+    await client.callTool({ name: 'aulve_get_selection', arguments: {} });
+    await client.callTool({ name: 'aulve_get_brief', arguments: { id: 'b-0001' } });
+    await client.close();
+    expect((await raw(url!, 'POST', JSON_HEADERS, INIT)).status).toBe(401);
+    expect((await raw(url!, 'POST', { ...JSON_HEADERS, Authorization: 'Bearer wrong' }, INIT)).status).toBe(401);
+    await new Promise((r) => setTimeout(r, 50));
+
+    const tools = calls.filter((c) => c.kind === 'tool');
+    expect(calls[0]).toMatchObject({ kind: 'initialize', client: { name: 'some-client', version: '3.1' }, ok: true });
+    expect(tools).toHaveLength(2);
+    expect(tools[0]).toMatchObject({ tool: 'aulve_get_selection', args: {}, ok: true, client: { name: 'some-client', version: '3.1' }, httpStatus: 200 });
+    expect(tools[1]).toMatchObject({ tool: 'aulve_get_brief', args: { id: 'b-0001' }, ok: false, error: { code: 'E_NO_PROJECT' } });
+    expect(tools.every((c) => c.durationMs >= 0)).toBe(true);
+    expect(JSON.stringify(calls)).not.toContain(tokenOf(manager).slice('Bearer '.length));
+    expect(refused).toEqual([
+      [401, 'no token'],
+      [401, 'wrong token'],
+    ]);
   });
 
   it('keeps the token across restarts, replaces it on request, and stops', async () => {

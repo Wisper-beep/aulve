@@ -18,6 +18,14 @@ export interface TaskEngine {
 }
 
 const KEEP = 200;
+/** How long an MCP call's id is remembered as having started a task (the call's log entry comes right after). */
+const REQUEST_MEMORY_MS = 10 * 60_000;
+
+/** How an agent started a task over MCP: the call's JSON-RPC id and the client (docs/01-DESIGN.md section 8.5). */
+export interface TaskLink {
+  request?: string | number;
+  client?: { name: string; version?: string };
+}
 const RANK: Record<AnalysisTask['state'], number> = { queued: 0, running: 1, done: 2, failed: 2, cancelled: 2 };
 
 export const isFinished = (t: AnalysisTask): boolean => RANK[t.state] === 2;
@@ -25,6 +33,8 @@ export const isFinished = (t: AnalysisTask): boolean => RANK[t.state] === 2;
 export class AnalysisTasks {
   private readonly tasks = new Map<string, AnalysisTask>();
   private readonly listeners = new Set<(task: AnalysisTask) => void>();
+  private readonly links = new Map<string, TaskLink>();
+  private readonly requests = new Map<string | number, number>();
 
   constructor(private readonly engine: TaskEngine) {
     engine.onNotification((method, params) => {
@@ -40,8 +50,11 @@ export class AnalysisTasks {
     return () => this.listeners.delete(listener);
   }
 
-  /** Start (or join, or take from the cache) an analysis of one media of the project. */
-  async start(project: OpenProject, request: AnalysisRequest, source: 'app' | 'agent'): Promise<AnalysisTask> {
+  /**
+   * Start (or join, or take from the cache) an analysis of one media of the project. `link` ties a
+   * task started over MCP to the call that started it (the activity history records the task once).
+   */
+  async start(project: OpenProject, request: AnalysisRequest, source: 'app' | 'agent', link?: TaskLink): Promise<AnalysisTask> {
     const ref = project.manifest.media.find((m) => m.id === request.media);
     if (!ref) throw new AulveError('E_UNKNOWN_MEDIA', `No media "${request.media}" in this project`, 'aulve_list_media lists the media ids.');
     const params = { ...(request.params ?? {}) };
@@ -57,8 +70,26 @@ export class AnalysisTasks {
       },
       60_000,
     );
+    if (link) {
+      if (!this.links.has(snapshot.taskId)) this.links.set(snapshot.taskId, link);
+      if (link.request !== undefined) this.requests.set(link.request, Date.now());
+    }
     this.update(snapshot);
     return this.tasks.get(snapshot.taskId) ?? snapshot;
+  }
+
+  /** How an agent started the task, if one did. */
+  linkOf(taskId: string): TaskLink | undefined {
+    return this.links.get(taskId);
+  }
+
+  /** Whether an MCP call (by JSON-RPC id) started or joined a task lately; the answer is given once. */
+  takeRequest(rpcId: string | number): boolean {
+    const at = this.requests.get(rpcId);
+    this.requests.delete(rpcId);
+    const now = Date.now();
+    for (const [id, t] of this.requests) if (now - t > REQUEST_MEMORY_MS) this.requests.delete(id);
+    return at !== undefined && now - at <= REQUEST_MEMORY_MS;
   }
 
   get(taskId: string): AnalysisTask {
@@ -113,7 +144,10 @@ export class AnalysisTasks {
     if (prev && (RANK[next.state] < RANK[prev.state] || (isFinished(prev) && prev.state !== next.state))) return;
     this.tasks.set(next.taskId, next); // an existing key keeps its place: the list stays oldest first
     const finished = [...this.tasks.values()].filter(isFinished);
-    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP))) this.tasks.delete(old.taskId);
+    for (const old of finished.slice(0, Math.max(0, finished.length - KEEP))) {
+      this.tasks.delete(old.taskId);
+      this.links.delete(old.taskId);
+    }
     for (const l of this.listeners) l(next);
   }
 

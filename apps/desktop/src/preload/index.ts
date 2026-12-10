@@ -5,6 +5,13 @@ const api: AulveApi = {
   app: {
     info: () => ipcRenderer.invoke(IPC.appInfo),
   },
+  diagnostics: {
+    prepareExport: (range) => ipcRenderer.invoke(IPC.diagPrepareExport, range),
+    previewExport: (exportId, itemId) => ipcRenderer.invoke(IPC.diagPreviewExport, exportId, itemId),
+    saveExport: (exportId, included) => ipcRenderer.invoke(IPC.diagSaveExport, exportId, included),
+    revealLogs: () => ipcRenderer.invoke(IPC.diagRevealLogs),
+    clearActivity: () => ipcRenderer.invoke(IPC.diagClearActivity),
+  },
   settings: {
     get: () => ipcRenderer.invoke(IPC.settingsGet),
     update: (patch) => ipcRenderer.invoke(IPC.settingsUpdate, patch),

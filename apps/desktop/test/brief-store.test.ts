@@ -141,10 +141,23 @@ describe('brief files edited outside Aulve', () => {
     // Reads already see Aulve's status, before the watcher has run.
     expect(await getBrief(project, id)).toMatchObject({ status: 'confirmed', sent_at: sentAt, intent: '再快一点' });
     expect((await listBriefs(project)).briefs[0]).toMatchObject({ status: 'confirmed' });
-    // The sync puts the status back into the file.
-    expect(await syncBriefs(project)).toEqual([id]);
+    // The sync puts the status back into the file, and says so (for the activity history).
+    const seen: string[] = [];
+    expect(await syncBriefs(project, (b, what, key) => seen.push(`${b}:${what}:${key.length > 0}`))).toEqual([id]);
+    expect(seen).toEqual([`${id}:restored:true`]);
     expect(await onDisk(id)).toMatchObject({ status: 'confirmed', sent_at: sentAt, intent: '再快一点' });
-    expect(await syncBriefs(project)).toEqual([]);
+    expect(await syncBriefs(project, (b, what) => seen.push(`${b}:${what}`))).toEqual([]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('goes on when the observer of outside changes fails', async () => {
+    const id = await confirmedBrief();
+    await edit(id, { status: 'sent' });
+    const broken = () => {
+      throw new Error('history unwritable');
+    };
+    expect(await syncBriefs(project, broken)).toEqual([id]);
+    expect((await onDisk(id)).status).toBe('confirmed');
   });
 
   it('does not let a file confirm or finish a brief', async () => {
@@ -170,7 +183,9 @@ describe('brief files edited outside Aulve', () => {
   it('takes other edits as they are and follows them in its copy', async () => {
     const id = await confirmedBrief();
     await edit(id, { title: '改过的标题' });
-    expect(await syncBriefs(project)).toEqual([]);
+    const seen: string[] = [];
+    expect(await syncBriefs(project, (b, what) => seen.push(`${b}:${what}`))).toEqual([]);
+    expect(seen).toEqual([`${id}:edited`]);
     expect(await onDisk(id)).toMatchObject({ title: '改过的标题', status: 'confirmed' });
     const copy = JSON.parse(await readFile(join(project.dir, '.aulve', 'briefs', `${id}.brief.json`), 'utf8'));
     expect(copy.title).toBe('改过的标题');

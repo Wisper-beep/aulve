@@ -60,9 +60,18 @@ export interface Settings {
     enabled: boolean;
     port: number;
   };
+  /** Detail of the run log: standard, or verbose (debug entries, full MCP arguments). */
+  logging: { detail: 'standard' | 'verbose' };
+  /** The activity history in each project's .aulve/activity (on unless turned off). */
+  activity: { enabled: boolean };
 }
 
-export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme'>> & { engine?: Settings['engine']; mcp?: Partial<Settings['mcp']> };
+export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme'>> & {
+  engine?: Settings['engine'];
+  mcp?: Partial<Settings['mcp']>;
+  logging?: Partial<Settings['logging']>;
+  activity?: Partial<Settings['activity']>;
+};
 
 /** What the window shows, mirrored to the main process so agents can ask for it over MCP. */
 export interface UiState {
@@ -206,6 +215,38 @@ export interface AnalysisResultInfo {
   /** When the file was written (ms since 1970). */
   writtenAt: number;
 }
+
+/** Which runs a diagnostics package covers: this run, the run before it (after a crash), or a time span. */
+export type ExportRange = 'current' | 'previous' | '24h' | '7d';
+
+/** One file a diagnostics package can contain, redacted; the person picks which go out. */
+export interface ExportItem {
+  id: string;
+  /** Path inside the package. */
+  path: string;
+  /** notes, system and logs are ticked at first; the project's own content is not. */
+  group: 'notes' | 'system' | 'logs' | 'activity' | 'project' | 'analysis' | 'images';
+  bytes: number;
+  /** Ticked at first. */
+  included: boolean;
+  binary: boolean;
+}
+
+/** A diagnostics package gathered and waiting for the person to look through it (diagnostics/export.ts). */
+export interface PreparedExport {
+  id: string;
+  /** Suggested zip name. */
+  name: string;
+  range: ExportRange;
+  /** The time span covered (ISO); null when there is no earlier run. */
+  from: string | null;
+  to: string;
+  items: ExportItem[];
+  /** What was left out while gathering (too large, unreadable, the project folder gone). */
+  skipped: string[];
+}
+
+export type ExportPreview = { kind: 'text'; text: string; truncated: boolean } | { kind: 'image'; dataUrl: string };
 
 /** A background analysis in the engine (engine/src/aulve_engine/tasks.py `Task.snapshot`). */
 export interface AnalysisTask {
@@ -371,6 +412,17 @@ export interface AulveApi {
   app: {
     info(): Promise<AppInfo>;
   };
+  /** The run log, the activity history and the diagnostics package (docs/01-DESIGN.md section 8.5). */
+  diagnostics: {
+    /** Gather the logs of a range (and, unticked, the open project's records), redacted, for review. */
+    prepareExport(range: ExportRange): Promise<Result<PreparedExport>>;
+    previewExport(exportId: string, itemId: string): Promise<Result<ExportPreview>>;
+    /** Ask where to save and write the files kept as a zip; null if the person cancelled. */
+    saveExport(exportId: string, included: string[]): Promise<Result<{ path: string; files: number; bytes: number } | null>>;
+    revealLogs(): Promise<void>;
+    /** Remove the open project's activity history. */
+    clearActivity(): Promise<Result<null>>;
+  };
   settings: {
     get(): Promise<Settings>;
     update(patch: SettingsPatch): Promise<Settings>;
@@ -473,6 +525,11 @@ export interface AulveApi {
 
 export const IPC = {
   appInfo: 'app:info',
+  diagPrepareExport: 'diag:prepare-export',
+  diagPreviewExport: 'diag:preview-export',
+  diagSaveExport: 'diag:save-export',
+  diagRevealLogs: 'diag:reveal-logs',
+  diagClearActivity: 'diag:clear-activity',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
   projectCreateInteractive: 'project:create-interactive',

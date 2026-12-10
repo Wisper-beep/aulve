@@ -32,6 +32,16 @@ describe('AnalysisTasks', () => {
     await expect(tasks.start(P, { media: 'm1', kind: 'nope' }, 'app')).rejects.toMatchObject({ code: 'E_TASK_UNKNOWN_KIND' });
   });
 
+  it('ties a task started over MCP to the call and the client, and answers once whether a call started one', async () => {
+    const t = await tasks.start(P, { media: 'm1', kind: 'debug.wait' }, 'agent', { request: 7, client: { name: 'cli', version: '2' } });
+    expect(tasks.linkOf(t.taskId)).toEqual({ request: 7, client: { name: 'cli', version: '2' } });
+    expect(tasks.takeRequest(7)).toBe(true);
+    expect(tasks.takeRequest(7)).toBe(false);
+    expect(tasks.takeRequest(8)).toBe(false);
+    const fromWindow = await tasks.start(P, { media: 'm1', kind: 'debug.wait' }, 'app');
+    expect(tasks.linkOf(fromWindow.taskId)).toBeUndefined();
+  });
+
   it('follows the engine notifications and lists tasks per project, oldest first', async () => {
     const a = await tasks.start(P, { media: 'm1', kind: 'k' }, 'app');
     const b = await tasks.start(Q, { media: 'm2', kind: 'k' }, 'app');
