@@ -194,7 +194,10 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
   const styles = useStyles();
   const { t } = useI18n();
   const [range, setRange] = useState<ExportRange>('current');
-  const [prepared, setPrepared] = useState<PreparedExport | null>(null);
+  // The gathered list and the range it was gathered for: right after the range changes, the old list
+  // is not shown as ready (saving then would export the old range).
+  const [gathered, setGathered] = useState<{ range: ExportRange; value: PreparedExport } | null>(null);
+  const prepared = gathered?.range === range ? gathered.value : null;
   const [kept, setKept] = useState<Set<string>>(new Set());
   const [shown, setShown] = useState<string | null>(null);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
@@ -204,13 +207,13 @@ function ExportDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let live = true;
-    setPrepared(null);
+    setGathered(null);
     setShown(null);
     setError(null);
     void api.diagnostics.prepareExport(range).then((r) => {
       if (!live) return;
       if (!r.ok) return setError(`${r.error.code}: ${r.error.message}`);
-      setPrepared(r.value);
+      setGathered({ range, value: r.value });
       setKept(new Set(r.value.items.filter((i) => i.included).map((i) => i.id)));
     });
     return () => {
