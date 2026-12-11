@@ -16,8 +16,12 @@ Two passes:
    - hard cuts: PySceneDetect AdaptiveDetector's rule (the score is at least ``minScore`` and at
      least ``ratio`` times its neighbours'), using the median of the neighbours within 3 frames
      instead of their mean, so a cut a few frames from another one or from a flash still counts;
+     or, for cuts in fast action where every frame scores high, the same rule on the colour
+     histogram distance (``histMin``, ``histRatio``): motion moves things around but keeps the
+     colours, a new shot changes them;
    - dissolves: a large change spread over several frames where every frame in between is a blend
-     of the frames on either side (camera moves fail that test);
+     of the frames on either side (camera moves fail that test); a cut found within two frames of a
+     dissolve's ends is the dissolve's first or last step (a blend that starts or ends with a jump);
    - motion peaks: local maxima of the motion energy with enough prominence, away from cuts.
 
 Frame numbers follow the media's frame timeline (``media.frame_timeline``); times are milliseconds
@@ -46,11 +50,16 @@ WORK_WIDTH = 256
 #: Pixels in the tiny thumbnail used to compare frames that are not neighbours.
 TINY_AREA = 576
 CHECKPOINT_SECONDS = 2.0
+#: HSV colour histogram for the fast-action cut rule: hue, saturation, value bins and ranges (OpenCV).
+HIST_BINS = [16, 8, 8]
+HIST_RANGES = [0, 180, 0, 256, 0, 256]
 
 DEFAULTS: dict[str, Any] = {
     "minScore": 15.0,  # PySceneDetect AdaptiveDetector min_content_val
     "ratio": 3.0,  # PySceneDetect AdaptiveDetector adaptive_threshold
-    "minShotSeconds": 0.25,  # two cuts closer than this: keep the stronger
+    "histMin": 0.3,  # colour histogram distance (Bhattacharyya, 0-1) a fast-action cut needs
+    "histRatio": 2.5,  # ... and how many times its neighbours' it must be
+    "minShotSeconds": 0.15,  # two cuts closer than this: keep the stronger (montages have 4-frame shots)
     "maxFlashSeconds": 0.15,  # a burst this short that returns to the same picture is a flash
     "maxTransitionSeconds": 2.0,  # longest dissolve or fade ramp looked for
     "dissolveChange": 20.0,  # mean tiny-thumbnail change (0-255) a dissolve must make
@@ -71,6 +80,8 @@ class Frames:
     luma: np.ndarray  # float32 (n,), 0-255
     tiny: np.ndarray  # uint8 (n, th, tw, 3)
     times: np.ndarray  # float64 (n,), seconds from the first frame
+    #: float32 (n,), HSV histogram distance from the previous frame (Bhattacharyya, 0-1); None: not measured
+    hist: np.ndarray | None = None
 
 
 def _diff(tiny: np.ndarray, a: int, b: int) -> float:
@@ -116,16 +127,30 @@ def _fades(luma: np.ndarray, black: float, max_len: int) -> list[dict[str, Any]]
 MIN_VISIBLE_CHANGE = 3.0
 
 
-def _cut_candidates(content: np.ndarray, tiny: np.ndarray, min_score: float, ratio: float) -> list[int]:
+def _cut_candidates(
+    content: np.ndarray,
+    tiny: np.ndarray,
+    min_score: float,
+    ratio: float,
+    hist: np.ndarray | None = None,
+    hist_min: float = 0.3,
+    hist_ratio: float = 2.5,
+) -> list[int]:
     n = len(content)
+
+    def stands_out(values: np.ndarray, i: int, times: float, floor: float) -> bool:
+        neighbours = [float(values[k]) for k in range(max(1, i - 3), min(n, i + 4)) if k != i]
+        base = float(np.median(neighbours)) if neighbours else 0.0
+        return bool(values[i] >= times * max(base, floor))
+
     out = []
     for i in np.flatnonzero(content >= min_score):
         i = int(i)
-        if i == 0:
+        if i == 0 or _diff(tiny, i - 1, i) < MIN_VISIBLE_CHANGE:
             continue
-        neighbours = [float(content[k]) for k in range(max(1, i - 3), min(n, i + 4)) if k != i]
-        base = float(np.median(neighbours)) if neighbours else 0.0
-        if content[i] >= ratio * max(base, 1.0) and _diff(tiny, i - 1, i) >= MIN_VISIBLE_CHANGE:
+        if stands_out(content, i, ratio, 1.0) or (
+            hist is not None and hist[i] >= hist_min and stands_out(hist, i, hist_ratio, 0.02)
+        ):
             out.append(i)
     return out
 
@@ -328,13 +353,27 @@ def detect(frames: Frames, params: dict[str, Any]) -> dict[str, Any]:
     for f in fades:
         near_fade[f["start"] : f["end"] + 2] = True
 
-    cands = _cut_candidates(frames.content, frames.tiny, params["minScore"], params["ratio"])
+    cands = _cut_candidates(
+        frames.content,
+        frames.tiny,
+        params["minScore"],
+        params["ratio"],
+        frames.hist,
+        params["histMin"],
+        params["histRatio"],
+    )
     cands = [i for i in cands if not near_fade[i]]
+    # Found by the content rule itself, not only by the colour histogram fallback.
+    primary = set(_cut_candidates(frames.content, frames.tiny, params["minScore"], params["ratio"]))
+
+    def strength(i: int) -> tuple[bool, float]:
+        return i in primary, float(frames.content[i])
+
     flashes, used, cut_after = _flashes(cands, frames.tiny, times, params["maxFlashSeconds"])
     cuts: list[int] = []
     for c in sorted((set(cands) - used) | cut_after):  # cuts closer than minShotSeconds: keep the stronger
         if cuts and times[c] - times[cuts[-1]] < params["minShotSeconds"] - 1e-6:
-            if frames.content[c] > frames.content[cuts[-1]]:
+            if strength(c) > strength(cuts[-1]):
                 cuts[-1] = c
             continue
         cuts.append(c)
@@ -345,7 +384,26 @@ def detect(frames: Frames, params: dict[str, Any]) -> dict[str, Any]:
         blocked[f["start"] : f["end"] + 2] = True
     dissolves = _dissolves(frames.tiny, blocked, max_transition, 2, params["dissolveChange"])
     dissolves = [d for d in dissolves if seconds(d["start"], d["end"]) >= params["minDissolveSeconds"] - 1e-6]
-    cuts = [c for c in cuts if not any(d["start"] <= c <= d["end"] + 1 for d in dissolves)]
+    kept: list[int] = []
+    for c in cuts:  # a cut at a dissolve's edge is its first or last step ...
+        d = next((d for d in dissolves if d["start"] - 2 <= c <= d["end"] + 2), None)
+        if d is None:
+            kept.append(c)
+        elif c <= d["start"]:
+            whole = _diff(frames.tiny, c - 1, min(d["end"] + 1, n - 1))
+            if _diff(frames.tiny, c - 1, c) >= 0.5 * whole:
+                # ... unless it makes most of the change: a cut, then the new shot settling (dust
+                # clearing, a light coming up); what is left is a dissolve only if it still changes enough.
+                kept.append(c)
+                d["start"] = max(d["start"], c + 1)
+                if d["start"] > d["end"] or _diff(frames.tiny, c, min(d["end"] + 1, n - 1)) < params["dissolveChange"]:
+                    d["drop"] = True
+            else:
+                d["start"] = c
+        elif c > d["end"] + 1:
+            d["end"] = c - 1
+    dissolves = [d for d in dissolves if not d.pop("drop", False)]
+    cuts = kept
     transitions = sorted([{"kind": "dissolve", **d} for d in dissolves] + fades, key=lambda t: t["start"])
 
     # Shots: what is left between cuts and transitions (a flash stays inside its shot).
@@ -392,7 +450,13 @@ def _tiny_size(width: int, height: int) -> tuple[int, int]:
     return max(4, round(TINY_AREA / th)), th
 
 
-_ARRAYS = (("content", np.float32), ("motion", np.float32), ("luma", np.float32), ("seen", np.uint8))
+_ARRAYS = (
+    ("content", np.float32),
+    ("motion", np.float32),
+    ("luma", np.float32),
+    ("hist", np.float32),
+    ("seen", np.uint8),
+)
 
 
 class _Store:
@@ -400,7 +464,7 @@ class _Store:
 
     def __init__(self, folder: Path, n: int, size: tuple[int, int], tiny: tuple[int, int]) -> None:
         self.state_file = folder / "state.json"
-        self.layout = {"version": 1, "frames": n, "size": list(size), "tiny": list(tiny)}
+        self.layout = {"version": 2, "frames": n, "size": list(size), "tiny": list(tiny)}
         try:
             state = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -451,11 +515,12 @@ def _decode(ctx: TaskContext, path: Path, tl: dict[str, Any], store: _Store, siz
     fps = float(Fraction(*nominal)) if nominal else 30.0
     w, h = size
     tw, th = store.layout["tiny"]
-    content, motion, luma, seen, tiny = (store[k] for k in ("content", "motion", "luma", "seen", "tiny"))
+    content, motion, luma, hist, seen, tiny = (store[k] for k in ("content", "motion", "luma", "hist", "seen", "tiny"))
     # No stats manager: with one, ContentDetector also computes edge maps it does not use.
     detector = ContentDetector(min_scene_len=0)
     warm = store.done - 1  # frame to restore state from, -1 when starting fresh
     prev_grey: np.ndarray | None = None
+    prev_hist: np.ndarray | None = None
     highest = warm
     next_index = 0  # for frames without timestamps
     last_checkpoint = time.monotonic()
@@ -476,15 +541,20 @@ def _decode(ctx: TaskContext, path: Path, tl: dict[str, Any], store: _Store, siz
                 bgr = frame.to_ndarray(width=w, height=h, format="bgr24")
                 detector.process_frame(FrameTimecode(i, fps=fps), bgr)
                 grey = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                colours = cv2.calcHist([cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)], [0, 1, 2], None, HIST_BINS, HIST_RANGES)
+                cv2.normalize(colours, colours)
                 if i == warm:
-                    prev_grey = grey  # recorded before the pause; this only restores state
+                    prev_grey, prev_hist = grey, colours  # recorded before the pause; this only restores state
                     continue
                 content[i] = float(detector._frame_score or 0.0) if prev_grey is not None else 0.0
                 motion[i] = 0.0 if prev_grey is None else float(np.abs(grey - prev_grey).mean() / 255.0)
                 luma[i] = float(grey.mean())
+                hist[i] = (
+                    0.0 if prev_hist is None else float(cv2.compareHist(prev_hist, colours, cv2.HISTCMP_BHATTACHARYYA))
+                )
                 tiny[i] = cv2.resize(bgr[:, :, ::-1], (tw, th), interpolation=cv2.INTER_AREA)
                 seen[i] = 1
-                prev_grey = grey
+                prev_grey, prev_hist = grey, colours
                 highest = i
                 if i % 8 == 0:
                     ctx.progress((i + 1) / n, f"frame {i + 1}/{n}")
@@ -523,6 +593,7 @@ def _run(ctx: TaskContext, path: Path, params: dict[str, Any]) -> AnalysisOutput
         if not seen.any():
             raise AulveError("E_SCAN_DECODE", "No video frame could be decoded", "The file may be damaged.")
         content = np.where(seen, store["content"], 0.0).astype(np.float32)
+        hist = np.where(seen, store["hist"], 0.0).astype(np.float32)
         motion = np.where(seen, store["motion"], 0.0).astype(np.float32)
         if seen.all():
             luma = np.array(store["luma"], np.float32)
@@ -538,7 +609,7 @@ def _run(ctx: TaskContext, path: Path, params: dict[str, Any]) -> AnalysisOutput
         if n > 1:
             interval = np.diff(times, prepend=times[0] - (times[1] - times[0]))
             motion = (motion / np.maximum(interval * 30.0, 1e-3)).astype(np.float32)
-        found = detect(Frames(content, motion, luma, tiny, times), params)
+        found = detect(Frames(content, motion, luma, tiny, times, hist), params)
     finally:
         store.close()
     return _output(timeline, found, content, resumed_from, n - int(seen.sum()), duration_s)
@@ -631,8 +702,10 @@ def _validate(params: dict[str, Any]) -> None:
         value = params[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
             raise AulveError("E_TASK_BAD_PARAMS", f"scan {key} must be a number of at least 0")
-    if params["ratio"] < 1:
-        raise AulveError("E_TASK_BAD_PARAMS", "scan ratio must be at least 1")
+    if params["ratio"] < 1 or params["histRatio"] < 1:
+        raise AulveError("E_TASK_BAD_PARAMS", "scan ratio and histRatio must be at least 1")
+    if params["histMin"] > 1:
+        raise AulveError("E_TASK_BAD_PARAMS", "scan histMin must be at most 1 (a histogram distance)")
     if not 0 < params["maxTransitionSeconds"] <= 10:
         raise AulveError("E_TASK_BAD_PARAMS", "scan maxTransitionSeconds must be more than 0 and at most 10")
 
@@ -641,7 +714,7 @@ KIND = register(
     AnalysisKind(
         name="scan",
         schema=SCHEMA,
-        version=1,
+        version=2,
         defaults=DEFAULTS,
         run=_run,
         validate=_validate,

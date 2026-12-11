@@ -101,6 +101,18 @@ describe('analysis catalog', () => {
     const scope = { media: 'm1', start: 150, end: 299, at: '05s00f..09s29f' };
     expect(describeResult('scan', SCAN, scope)).toBe('in m1@05s00f..09s29f: 1 cut, 0 transitions, 0 flashes (@cut2 06s20f); whole media: 3 shots, 2 cuts, 1 flash, 2 motion peaks');
     expect(describeResult('sync', SYNC, scope)).toMatch(/^in m1@05s00f\.\.09s29f: 1 event, 1 out of sync \(@cut2 06s20f \+5f\); whole media: /);
+    const style = {
+      summary: { shots: 4, averageShotS: 2.5, medianShotS: 2, cutsPerMinute: 18, pace: 'faster', hardCuts: 2, dissolves: 1, fades: 0, bpm: 120, cutsOnBeatShare: 0.5, chanceShare: 0.2 },
+      shots: [
+        { start: 0, lengthS: 4 },
+        { start: 120, lengthS: 3 },
+        { start: 210, lengthS: 2 },
+        { start: 270, lengthS: 1 },
+      ],
+    };
+    expect(describeResult('style', style)).toBe('edit style: 4 shots, average 2.5 s (median 2 s), 18 cuts a minute, pace faster; 2 hard cuts, 1 dissolve; 120 BPM, 50% of cuts on a beat (chance 20%)');
+    expect(describeResult('style', style, scope)).toMatch(/^in m1@05s00f\.\.09s29f: 2 shots starting, average 1\.5 s; whole media: edit style: 4 shots/);
+    expect(describeResult('style', { summary: { shots: 1, hardCuts: 0 } })).toContain('cuts not measured against a beat');
   });
 
   it('pins results with their SHA-256 and refuses files that are not results of the project', async () => {

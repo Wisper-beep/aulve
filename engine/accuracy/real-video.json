@@ -1,0 +1,159 @@
+{
+  "schema": "aulve.accuracy-real/1",
+  "about": "Real clips for the accuracy report (docs/01-DESIGN.md section 7.1). The videos are not in the repository: accuracy_report.py downloads them from Wikimedia Commons and checks their sha256. Frame numbers follow Aulve's frame timeline of the downloaded file. A cut is the first frame of the new shot; a transition runs from its first to its last blended frame. The truth was labelled by Claude from a frame-by-frame review of the decoded frames and has not been checked by a person yet (reviewed: false). Clips with heldOut false were looked at while scan's thresholds were chosen (calibration); heldOut clips were labelled afterwards and not used to tune anything.",
+  "clips": [
+    {
+      "id": "bbb-trailer",
+      "file": "Big_Buck_Bunny_Trailer_400p.ogv",
+      "source": {
+        "title": "File:Big_Buck_Bunny_Trailer_400p.ogv",
+        "page": "https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_400p.ogv",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/b/b3/Big_Buck_Bunny_Trailer_400p.ogv",
+        "sha256": "dcbe6f2ea404a52d4b2f6fc91f274874e69be1671a1097eb3dc19f28f7c6e40f",
+        "bytes": 4360399,
+        "license": "CC BY 3.0",
+        "attribution": "Big Buck Bunny trailer, Blender Foundation (bigbuckbunny.org)"
+      },
+      "kind": "animated trailer: title cards on white, fades through black",
+      "frames": 813,
+      "fps": "25",
+      "truth": {
+        "labelledBy": "Claude (frame-by-frame review)",
+        "reviewed": false,
+        "cuts": [227, 280, 330, 347, 375, 400, 415, 623, 650, 668, 749, 756, 776],
+        "uncertainCuts": [
+          {"frame": 563, "why": "a tree trunk sweeps into the frame: a cut, or a fast foreground move"}
+        ],
+        "transitions": [
+          {"kind": "dissolve", "start": 88, "end": 106, "note": "white title card to the forest"},
+          {"kind": "dissolve", "start": 167, "end": 177, "note": "forest to a white title card"},
+          {"kind": "fade", "start": 466, "end": 479},
+          {"kind": "fade", "start": 491, "end": 503},
+          {"kind": "fade", "start": 516, "end": 528},
+          {"kind": "fade", "start": 541, "end": 553},
+          {"kind": "fade", "start": 568, "end": 579},
+          {"kind": "fade", "start": 802, "end": 812, "edge": true, "note": "the ending fades to white"}
+        ],
+        "uncertainTransitions": [],
+        "notes": [
+          "Text fading in (158-166) and out (about 100-110) over a still picture is a graphic, not a transition.",
+          "776 changes one title card on white for another.",
+          "668-748 is one shot: the logo animates in on white (670-676)."
+        ]
+      },
+      "heldOut": false
+    },
+    {
+      "id": "sintel-trailer",
+      "file": "Sintel_trailer-1080p.ogv.480p.vp9.webm",
+      "source": {
+        "title": "File:Sintel_trailer-1080p.ogv (480p VP9 transcode)",
+        "page": "https://commons.wikimedia.org/wiki/File:Sintel_trailer-1080p.ogv",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/0/06/Sintel_trailer-1080p.ogv/Sintel_trailer-1080p.ogv.480p.vp9.webm",
+        "sha256": "ee701e90e4fd5c5a6a4f3d65308b94891fbf4fdb168c7fe959655bf77163d470",
+        "bytes": 3547540,
+        "license": "CC BY 3.0",
+        "attribution": "Sintel trailer, Blender Foundation (durian.blender.org)"
+      },
+      "kind": "animated trailer: fades through black, a fast action montage, uneven frame times",
+      "frames": 1113,
+      "fps": "24",
+      "truth": {
+        "labelledBy": "Claude (frame-by-frame review)",
+        "reviewed": false,
+        "cuts": [313, 379, 383, 527, 577, 614, 1108],
+        "uncertainCuts": [
+          {"frame": 690, "why": "the camera whips from the claws to her face in motion blur; it looks like one move"},
+          {"frame": 1089, "why": "COMING SOON appears on black after the logo has faded out"}
+        ],
+        "transitions": [
+          {"kind": "fade", "start": 0, "end": 60, "edge": true, "note": "fades in from black over drifting fog; the end is approximate"},
+          {"kind": "dissolve", "start": 104, "end": 130, "note": "the mountain to the girl, through white fog"},
+          {"kind": "fade", "start": 198, "end": 280, "note": "through black, with a title card on black in the middle"},
+          {"kind": "fade", "start": 336, "end": 370, "note": "to black; the next shot starts with a cut from black"},
+          {"kind": "fade", "start": 395, "end": 420, "note": "a cut to black, then a fade in"},
+          {"kind": "fade", "start": 466, "end": 496},
+          {"kind": "fade", "start": 628, "end": 649, "note": "a cut to black, then a fade in"},
+          {"kind": "fade", "start": 706, "end": 735},
+          {"kind": "dissolve", "start": 786, "end": 816},
+          {"kind": "fade", "start": 905, "end": 964, "note": "the desert fades to black under the title, which stays"}
+        ],
+        "uncertainTransitions": [
+          {"kind": "fade", "start": 1047, "end": 1088, "note": "the title fades out on black"}
+        ],
+        "notes": [
+          "379-394 is a fast fight montage (cuts at 379 and 383).",
+          "Frame times are uneven in places (0.7 s across frames 0-3, 0.58 s between 395 and 396).",
+          "1108 changes one text card on black for another."
+        ]
+      },
+      "heldOut": false
+    },
+    {
+      "id": "tos-clip",
+      "file": "Tears_of_Steel_clip.ogv.480p.vp9.webm",
+      "source": {
+        "title": "File:Tears_of_Steel_clip.ogv (480p VP9 transcode)",
+        "page": "https://commons.wikimedia.org/wiki/File:Tears_of_Steel_clip.ogv",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/8/88/Tears_of_Steel_clip.ogv/Tears_of_Steel_clip.ogv.480p.vp9.webm",
+        "sha256": "24e5a464fbf10208afbfef58ee42c9b08c4bb7641608a303acac2f09559ea2fc",
+        "bytes": 11066356,
+        "license": "CC BY 3.0",
+        "attribution": "Tears of Steel, Blender Foundation (mango.blender.org)"
+      },
+      "kind": "live action with effects: hard cuts only, fast action, an explosion",
+      "frames": 1691,
+      "fps": "24",
+      "truth": {
+        "labelledBy": "Claude (frame-by-frame review)",
+        "reviewed": false,
+        "cuts": [52, 122, 158, 221, 309, 715, 788, 872, 901, 987, 1127, 1157, 1203, 1234, 1246, 1284, 1345, 1378, 1430, 1472, 1525, 1571, 1618, 1650, 1689],
+        "uncertainCuts": [],
+        "transitions": [],
+        "uncertainTransitions": [],
+        "notes": [
+          "1665-1672 is an explosion lighting up the church, not a cut.",
+          "309-714 is one long shot with camera moves; 1158-1166 and 1619-1640 are camera moves too."
+        ]
+      },
+      "heldOut": false
+    },
+    {
+      "id": "llama-drama",
+      "file": "Caminandes-_Llama_Drama_-_Short_Movie.ogv.480p.vp9.webm",
+      "heldOut": true,
+      "source": {
+        "title": "File:Caminandes- Llama Drama - Short Movie.ogv (480p VP9 transcode)",
+        "page": "https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv",
+        "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/d/d0/Caminandes-_Llama_Drama_-_Short_Movie.ogv/Caminandes-_Llama_Drama_-_Short_Movie.ogv.480p.vp9.webm",
+        "sha256": "d30c326b12fa69506c0ce386413392473c29421f73c8fc3273d237a2dbe1bb2d",
+        "bytes": 4749930,
+        "license": "CC BY 3.0",
+        "attribution": "Caminandes: Llama Drama, Pablo Vazquez, Beorn Leonard, Francesco Siddi; music by Jan Morgenstern (Blender Foundation)"
+      },
+      "kind": "animated short: a static camera with cars passing right in front of it, dips to black, credits",
+      "frames": 1880,
+      "fps": "24",
+      "truth": {
+        "labelledBy": "Claude (frame-by-frame review)",
+        "reviewed": false,
+        "cuts": [215, 596, 865, 1134],
+        "uncertainCuts": [],
+        "transitions": [
+          {"kind": "fade", "start": 0, "end": 30, "edge": true, "note": "fades in from black under the title"},
+          {"kind": "fade", "start": 1478, "end": 1515, "note": "a cut to black, then a fade in"},
+          {"kind": "fade", "start": 1744, "end": 1745, "note": "two black frames before the credits"},
+          {"kind": "fade", "start": 1792, "end": 1792, "note": "one black frame between the credits and the scene after them"},
+          {"kind": "fade", "start": 1874, "end": 1879, "edge": true, "note": "a cut to black with a logo"}
+        ],
+        "uncertainTransitions": [],
+        "notes": [
+          "Cars pass right in front of the camera (about 270, 413-422, 520-535, 870-878, 1077-1121, 1180-1181, 1848-1850): the picture fills with a car for a frame or two, then the same shot goes on.",
+          "The title fades out over the landscape (about 90-150): a graphic, not a transition.",
+          "1134 cuts into a cloud of dust that then clears.",
+          "Frame times jump in the credits (2 s between 1792 and 1798)."
+        ]
+      }
+    }
+  ]
+}

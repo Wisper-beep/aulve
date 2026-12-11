@@ -19,8 +19,9 @@ for quick requests, and reports each change as a ``task.update`` notification.
   queued, until they are done and then reads their result files from ``ctx.inputs``. It fails if one
   of them fails or is cancelled. Cancelling the waiting task leaves them running (their results are
   cached and useful by themselves).
-  ``needs`` may also be a function of the parameters, for kinds where only some requests read
-  another kind (a contact sheet picked by motion needs scan; one picked evenly does not).
+  ``needs`` may also be a function of the parameters and the media file, for kinds where only some
+  requests read another kind (a contact sheet picked by motion needs scan; one picked evenly does
+  not; the edit style of media without an audio stream does without audio).
 """
 
 from __future__ import annotations
@@ -88,8 +89,8 @@ class AnalysisKind:
     #: of the merged parameters when only some requests need them (frames picked by motion need scan).
     needs: tuple[str, ...] | Callable[[Mapping[str, Any]], tuple[str, ...]] = ()
 
-    def needs_for(self, params: Mapping[str, Any]) -> tuple[str, ...]:
-        return tuple(self.needs(params)) if callable(self.needs) else self.needs
+    def needs_for(self, params: Mapping[str, Any], path: Path | None = None) -> tuple[str, ...]:
+        return tuple(self.needs(params, path)) if callable(self.needs) else self.needs
 
 
 REGISTRY: dict[str, AnalysisKind] = {}
@@ -348,7 +349,7 @@ class TaskRunner:
         fp = fingerprint(media)
         folder = Path(out_dir) / fp
         key = f"{Path(out_dir).resolve()}|{fp}|{kind.name}|{_canonical(merged)}"
-        needs = kind.needs_for(merged)
+        needs = kind.needs_for(merged, media)
         missing = [name for name in needs if name not in self._registry]
         if missing:
             raise AulveError("E_TASK_UNKNOWN_KIND", f"{kind.name} needs {', '.join(missing)}, which is not available")

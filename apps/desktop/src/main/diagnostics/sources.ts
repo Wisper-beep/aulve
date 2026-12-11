@@ -67,7 +67,7 @@ export function mcpLogFields(e: McpCallEntry, verbose: boolean): Record<string, 
 }
 
 /** Tools that start an analysis task: the task's own entry is the record (when one was started). */
-export const ANALYSIS_TOOLS = new Set(['aulve_scan', 'aulve_audio', 'aulve_sync_report', 'aulve_frames', 'aulve_compare', 'aulve_track']);
+export const ANALYSIS_TOOLS = new Set(['aulve_scan', 'aulve_audio', 'aulve_sync_report', 'aulve_edit_style', 'aulve_frames', 'aulve_compare', 'aulve_track']);
 
 /** The activity of each tool; null: not an operation of its own (a lookup, or covered by the task). */
 const TOOL_ACTIONS: Record<string, string | null> = {

@@ -111,6 +111,34 @@ describe.skipIf(!canRunE2e)('analysis e2e (needs uv and a build)', () => {
     await waitFor('viewer closed', () => viewer().count(), (n) => n === 0);
   });
 
+  it('describes the edit style from the analysis section, without music for media without sound', async () => {
+    await h.selectMedia('m1');
+    await page.getByTestId('analysis-run-style').click();
+    const row = page.getByTestId('analysis-row-style');
+    await row.waitFor({ timeout: 120_000 });
+    await page.getByTestId('analysis-run-style').waitFor({ state: 'detached' });
+    expect(await row.textContent()).toMatch(/6/);
+    await page.getByTestId('analysis-expand-style').click();
+    await page.getByTestId('style-summary').waitFor();
+    expect(await page.getByTestId('style-strip').locator('button').count()).toBe(6);
+    expect(await page.getByTestId('style-music').textContent()).toMatch(/音轨|audio track/);
+    const items = page.getByTestId('analysis-detail-style').getByTestId('analysis-item');
+    await waitFor('style items', () => items.count(), (n) => n === 6);
+    const third = items.nth(2);
+    const target = Number(await third.getAttribute('data-frame'));
+    expect(target).toBeGreaterThan(0);
+    await third.click();
+    await h.expectFrame(target);
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: join(outDir, `analysis-style${process.env.AULVE_E2E_WINDOW ? `-${process.env.AULVE_E2E_WINDOW}` : ''}.png`) });
+
+    // The agent gets the same result, from the cache, with what it means in words.
+    const r = await call<{ state: string; from_cache: boolean; next: string; music: { reason: string } }>('aulve_edit_style', { media: 'm1' });
+    expect(r).toMatchObject({ state: 'done', from_cache: true, music: { reason: 'the media has no audio stream' } });
+    expect(r.next).toContain('s a shot on average');
+    await page.getByTestId('analysis-expand-style').click();
+  });
+
   it('attaches the results for the brief range, pinned to the files sent, the same through MCP', async () => {
     // A contact sheet of the first second of m1: outside the range picked below.
     await call('aulve_frames', { media: 'm1', view: 'sheet', range: '00s00f..01s00f', wait_seconds: 50 });
@@ -124,7 +152,7 @@ describe.skipIf(!canRunE2e)('analysis e2e (needs uv and a build)', () => {
     await h.press('Control+Enter');
     await page.getByTestId('brief-composer').waitFor();
     await page.getByTestId('brief-analysis').waitFor();
-    const scanBox = page.getByTestId('brief-analysis-scan.v1.json');
+    const scanBox = page.locator('[data-testid^="brief-analysis-scan.v"]');
     await scanBox.waitFor();
     expect(await scanBox.isChecked()).toBe(true);
     const sheetBox = page.locator('[data-testid^="brief-analysis-frames-"]');
@@ -149,7 +177,7 @@ describe.skipIf(!canRunE2e)('analysis e2e (needs uv and a build)', () => {
     );
     expect(brief!.analysis).toHaveLength(1);
     const ref = brief!.analysis[0]!;
-    expect(ref).toMatchObject({ kind: 'scan', media: 'm1', stem: 'scan', file: expect.stringMatching(/^analysis\/m1\/[^/]+\/scan\.v1\.json$/) });
+    expect(ref).toMatchObject({ kind: 'scan', media: 'm1', stem: 'scan', file: expect.stringMatching(/^analysis\/m1\/[^/]+\/scan\.v\d+\.json$/) });
     expect(ref.summary).toMatch(/^in m1@05s00f\.\.07s00f: /);
     await page.getByTestId('brief-view-analysis').waitFor();
 
@@ -160,6 +188,6 @@ describe.skipIf(!canRunE2e)('analysis e2e (needs uv and a build)', () => {
     const onDisk = await readFile(join(session.projectDir, ...ref.file.split('/')), 'utf8');
     expect(resource.contents[0]).toMatchObject({ uri: ref.uri, mimeType: 'application/json', text: onDisk });
     const listed = await call<{ results: Array<{ kind: string; uri: string }> }>('aulve_list_analysis', { media: 'm1' });
-    expect(listed.results.map((r) => r.kind).sort()).toEqual(['frames', 'scan']);
+    expect(listed.results.map((r) => r.kind).sort()).toEqual(['frames', 'scan', 'style']);
   });
 });

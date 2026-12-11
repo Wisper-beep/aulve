@@ -14,7 +14,7 @@ import type { AnalysisResultInfo, OpenProject } from '../../shared/api.js';
 import { type ResultEntry, RESULT_NAME, listResultFiles, newestPerStem, readResultFile, resultFolder } from './results.js';
 
 /** Kinds that are analyses of their own (not the probe files, not test kinds). */
-const SHOWN_KINDS = new Set(['scan', 'audio', 'sync', 'frames', 'compare', 'track']);
+const SHOWN_KINDS = new Set(['scan', 'audio', 'sync', 'style', 'frames', 'compare', 'track']);
 
 /** Frames a result is about, to scope summaries: the brief's range. */
 export interface Scope {
@@ -111,6 +111,23 @@ export function describeResult(kind: string, data: Data, scope?: Scope): string 
         return `@${e.name ?? '?'} ${e.at ?? ''}${off !== undefined ? ` ${off > 0 ? '+' : ''}${off}f` : ''}`.trim();
       });
       return `in ${scope.media}@${scope.at}: ${plural(events.length, 'event')}, ${bad.length} out of sync${named.length ? ` (${named.join(', ')})` : ''}; ${whole(parts.join('; '))}`;
+    }
+    case 'style': {
+      const shots = num(s.shots) ?? 0;
+      const parts = [`edit style: ${plural(shots, 'shot')}, average ${num(s.averageShotS) ?? '?'} s (median ${num(s.medianShotS) ?? '?'} s), ${num(s.cutsPerMinute) ?? '?'} cuts a minute${s.pace ? `, pace ${String(s.pace)}` : ''}`];
+      const kinds = [plural(num(s.hardCuts) ?? 0, 'hard cut')];
+      if (num(s.dissolves)) kinds.push(plural(num(s.dissolves)!, 'dissolve'));
+      if (num(s.fades)) kinds.push(plural(num(s.fades)!, 'fade'));
+      parts.push(kinds.join(', '));
+      const share = num(s.cutsOnBeatShare);
+      const chance = num(s.chanceShare);
+      if (num(s.bpm) !== undefined && share !== undefined && chance !== undefined) parts.push(`${s.bpm} BPM, ${Math.round(share * 100)}% of cuts on a beat (chance ${Math.round(chance * 100)}%)`);
+      else parts.push('cuts not measured against a beat');
+      if (!scope) return parts.join('; ');
+      const inside = list(data.shots).filter((x) => inScope(x.start, scope));
+      const lengths = inside.map((x) => num(x.lengthS)).filter((x): x is number => x !== undefined);
+      const avg = lengths.length ? Math.round((lengths.reduce((a, b) => a + b, 0) / lengths.length) * 100) / 100 : null;
+      return `in ${scope.media}@${scope.at}: ${plural(inside.length, 'shot')} starting${avg !== null ? `, average ${avg} s` : ''}; ${whole(parts.join('; '))}`;
     }
     case 'frames': {
       const view = String(s.view ?? 'sheet');

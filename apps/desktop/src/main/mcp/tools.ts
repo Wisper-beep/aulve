@@ -72,6 +72,7 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
   'aulve_audio finds onsets, tempo, beats, bars and loudness; after it, addresses can name beats and bars (@beat8, @bar3+2f). An unknown tempo or meter is reported as unknown, not guessed.',
   'aulve_sync_report measures how far each cut, flash and jump is from its sound (and its nearest beat), and says whether one shift of the whole audio would fix it.',
+  'aulve_edit_style describes how a piece is cut: shot lengths and their spread, pace over time, transitions, and how the cuts sit on the music; use it on a reference to borrow its style and on your own render to compare.',
   'aulve_track follows a region you give (a box or a region annotation) and fits easing curves and springs to how it moves: measured values and fitted models, kept apart.',
   'aulve_compare compares an original with its replica (matched by time): where and when they differ, with pictures side by side.',
   'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
@@ -95,7 +96,7 @@ const LAYOUT = {
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
   'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status and sent_at belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
   'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
-  'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and one file per analysis request, <kind>[-<parameter hash>].v<version>[.<need><version>...].json (e.g. scan.v1.json, sync.v1.audio3.scan1.json), with the summary first, then the detail. A new version is a new file and the older one stays, so a brief keeps the results it was sent with; aulve_list_analysis names the current ones',
+  'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and one file per analysis request, <kind>[-<parameter hash>].v<version>[.<need><version>...].json (e.g. scan.v2.json, sync.v1.audio3.scan2.json), with the summary first, then the detail. A new version is a new file and the older one stays, so a brief keeps the results it was sent with; aulve_list_analysis names the current ones',
   '.aulve/': 'app cache; do not edit',
 };
 
@@ -615,6 +616,70 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
   );
 
   server.registerTool(
+    'aulve_edit_style',
+    {
+      title: 'Edit style',
+      description: [
+        'Describe how one media is cut, from its shots and its music: the numbers to borrow the edit style of a reference, or to compare your render with it.',
+        'Shots run from boundary to boundary (a hard cut, or the middle of a dissolve or fade), so their lengths add up to the duration: average and median shot length, spread (percentiles, buckets, variation), cuts per minute, pace per quarter and whether it gets faster or slower, the fastest and slowest runs of shots (frame ranges), transitions (hard cuts, dissolves, fades and their lengths, white flashes).',
+        'With a steady beat in the audio: how many hard cuts land on a beat or a bar within beatToleranceMs (50), beside the share random cuts would get (chance), and shot lengths in beats. Media without an audio stream get the rest. Everything is measured, nothing fitted; the first and last shot may be cut short when the media is an excerpt.',
+        'It runs scan (and audio) first when they have not run (cached). result.file has every shot with its length and frame address.',
+        `wait_seconds (up to ${MAX_WAIT_SECONDS}) waits for it; otherwise follow it with aulve_task_status.`,
+      ].join(' '),
+      inputSchema: {
+        media: z.string().optional().describe('Media id; defaults to the media open in the app'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(30).describe('Wait this long (and for the scan and audio analysis it needs)'),
+        params: z
+          .object({ music: z.boolean().optional(), beatToleranceMs: z.number().optional() })
+          .optional()
+          .describe('Advanced; leave out for the defaults. music (true: read the beats), beatToleranceMs (50: how close to a beat a cut must be to count as on it)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ media, wait_seconds, params }, extra) =>
+      run(async () => {
+        const p = requireProject();
+        const id = requireMedia(p, media);
+        const started = await b.tasks.start(p, { media: id, kind: 'style', ...(params && Object.keys(params).length && { params }) }, 'agent', link(extra));
+        const t = await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal);
+        const view = taskView(t);
+        if (t.state !== 'done' || !t.result) return view;
+        let data: Record<string, unknown> = {};
+        try {
+          data = JSON.parse(await readFile(t.result.file, 'utf8')) as Record<string, unknown>;
+        } catch {
+          return view;
+        }
+        const pace = (data.pace ?? {}) as Record<string, unknown>;
+        const stretch = (v: unknown) => {
+          const x = v as { shots?: number[]; range?: string; averageShotS?: number } | null | undefined;
+          return x?.range ? { range: `${id}@${x.range}`, shots: x.shots, average_shot_s: x.averageShotS } : null;
+        };
+        const music = (data.music ?? {}) as Record<string, unknown>;
+        const s = t.result.summary;
+        const onBeat = typeof music.cutsOnBeatShare === 'number' ? music.cutsOnBeatShare : null;
+        const chance = typeof music.chanceShare === 'number' ? music.chanceShare : null;
+        const parts = [`About ${s.averageShotS ?? '?'} s a shot on average (median ${s.medianShotS ?? '?'} s), ${s.cutsPerMinute ?? '?'} cuts a minute${s.pace ? `, pace ${String(s.pace)}` : ''}.`];
+        if (onBeat !== null && chance !== null) {
+          parts.push(
+            onBeat >= Math.min(0.95, chance * 2 + 0.2)
+              ? `Cuts follow the beat (${Math.round(onBeat * 100)}% on a beat against ${Math.round(chance * 100)}% by chance): cut on beats, typically every ${(music.commonShotBeats as Array<{ beats: number }> | undefined)?.[0]?.beats ?? '?'} beats.`
+              : `Cuts do not follow the beat (${Math.round(onBeat * 100)}% on a beat against ${Math.round(chance * 100)}% by chance).`,
+          );
+        } else if (typeof music.reason === 'string') parts.push(`Music: ${music.reason}.`);
+        parts.push('These are measurements of the piece, not rules its editor followed: run this on your own render to compare. Per-shot lengths are in result.file (shots).');
+        return {
+          ...view,
+          distribution: data.distribution ?? null,
+          pace: { trend: pace.trend ?? null, quarters: pace.quarters ?? [], fastest: stretch(pace.fastest), slowest: stretch(pace.slowest) },
+          transitions: data.transitions ?? null,
+          music,
+          next: parts.join(' '),
+        };
+      }),
+  );
+
+  server.registerTool(
     'aulve_frames',
     {
       title: 'Frames to look at',
@@ -891,7 +956,7 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       title: 'List analysis results',
       description: [
         'The analysis results that already exist for a media (or for every media when media is omitted), newest first: one line each, the frames it covers, its result file (relative to the project folder), its aulve://analysis/... resource (the same bytes as the file) and its images.',
-        'Read the line first; read the file or the resource only for detail. Nothing is started: run aulve_scan, aulve_audio, aulve_sync_report, aulve_frames, aulve_compare or aulve_track for what is missing.',
+        'Read the line first; read the file or the resource only for detail. Nothing is started: run aulve_scan, aulve_audio, aulve_sync_report, aulve_edit_style, aulve_frames, aulve_compare or aulve_track for what is missing.',
       ].join(' '),
       inputSchema: { media: z.string().optional().describe('Media id, e.g. "m1"; omitted: every media') },
       annotations: READ,

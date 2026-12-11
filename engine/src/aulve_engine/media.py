@@ -299,6 +299,12 @@ PEAKS_SCHEMA = "aulve.peaks/1"
 PEAKS_PER_SECOND = 100
 
 
+def has_audio(path: str | os.PathLike[str]) -> bool:
+    """Whether the file has an audio stream (reads the container header only)."""
+    with _open(path) as c:
+        return bool(c.streams.audio)
+
+
 def audio_peaks(path: str | os.PathLike[str], per_second: int = PEAKS_PER_SECOND) -> tuple[dict[str, Any], bytes]:
     """Min/max of the first audio stream (mixed to mono) per bucket, as interleaved int8 pairs.
 

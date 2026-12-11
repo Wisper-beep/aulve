@@ -98,6 +98,7 @@ describe('MCP tools', () => {
       'aulve_audio',
       'aulve_cancel_task',
       'aulve_compare',
+      'aulve_edit_style',
       'aulve_frames',
       'aulve_get_active_brief',
       'aulve_get_brief',
@@ -407,6 +408,31 @@ describe('MCP tools', () => {
     const shifted = await call<Record<string, unknown>>('aulve_sync_report', { media: 'm2', wait_seconds: 5 });
     expect(shifted.next).toContain('shift the whole audio by -66.7 ms');
     expect(engine.calls.filter((c) => c.method === 'task.start').map((c) => (c.params as { kind: string }).kind)).toEqual(['sync', 'sync']);
+  });
+
+  it('describes the edit style: shot lengths, pace, transitions and the cuts against the beat', async () => {
+    ui = { ...ui, mediaId: 'm1' };
+    const file = join(base, 'style.json');
+    await writeFile(
+      file,
+      JSON.stringify({
+        summary: { shots: 9, averageShotS: 0.89, medianShotS: 1, cutsPerMinute: 60, pace: 'steady', cutsOnBeatShare: 1, chanceShare: 0.2 },
+        distribution: { minS: 0.5, maxS: 1.5, p50: 1 },
+        pace: { trend: 'steady', quarters: [], fastest: { shots: [3, 7], range: '03s00f..05s14f', averageShotS: 0.7 }, slowest: null },
+        transitions: { hardCuts: 8, dissolves: 0, fades: 0 },
+        music: { bpm: 120, cutsOnBeatShare: 1, chanceShare: 0.2, commonShotBeats: [{ beats: 2, shots: 5 }] },
+        shots: [],
+      }),
+    );
+    const finish = (summary: Record<string, unknown>) => (task: { taskId: string }) =>
+      setTimeout(() => engine.emit(task.taskId, { state: 'done', finishedAt: Date.now(), progress: { fraction: 1, message: null }, result: { summary, file, files: {} } }), 20);
+    engine.beforeStartAnswer = finish({ shots: 9, averageShotS: 0.89, medianShotS: 1, cutsPerMinute: 60, pace: 'steady' });
+    const r = await call<Record<string, unknown>>('aulve_edit_style', { wait_seconds: 5 });
+    expect(r).toMatchObject({ kind: 'style', media: 'm1', started_by: 'agent', state: 'done', transitions: { hardCuts: 8 } });
+    expect((r.pace as { fastest: unknown }).fastest).toEqual({ range: 'm1@03s00f..05s14f', shots: [3, 7], average_shot_s: 0.7 });
+    expect(r.next).toContain('Cuts follow the beat (100% on a beat against 20% by chance)');
+    expect(r.next).toContain('every 2 beats');
+    expect(engine.calls.filter((c) => c.method === 'task.start').map((c) => (c.params as { kind: string }).kind)).toEqual(['style']);
   });
 
   it('gives the frames as images with their addresses, resolving ranges and frames to numbers', async () => {

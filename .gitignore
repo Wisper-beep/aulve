@@ -19,3 +19,6 @@ smoke-output/
 e2e-output/
 .DS_Store
 Thumbs.db
+
+# Accuracy reports and downloaded clips (npm run accuracy, accuracy:real)
+accuracy-output/

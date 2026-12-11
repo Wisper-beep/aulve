@@ -727,7 +727,7 @@ def _validate(params: dict[str, Any]) -> None:
         raise bad("label must be at most 16 plain ASCII characters")
 
 
-def _needs(params: Any) -> tuple[str, ...]:
+def _needs(params: Any, path: Path | None = None) -> tuple[str, ...]:
     """Only a sheet picked by motion reads scan."""
     return ("scan",) if params["view"] == "sheet" and params["pick"] in ("auto", "motion") else ()
 

@@ -248,6 +248,28 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     [activeId, t, setScanTask, setAudioTask, setSyncTask],
   );
 
+  // The edit style, started from the analysis section; the section shows it once the task is done.
+  const [styleTask, setStyleTask] = useState<string | null>(null);
+  useEffect(() => setStyleTask(null), [activeId]);
+  const startStyle = useCallback(async () => {
+    if (!activeId) return;
+    const r = await api.analysis.start({ media: activeId, kind: 'style' });
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    if (r.value.state === 'failed' && r.value.error) return setNotice(errorNotice(t, r.value.error));
+    if (r.value.state === 'queued' || r.value.state === 'running') setStyleTask(r.value.taskId);
+  }, [activeId, t]);
+  useEffect(() => {
+    if (!styleTask) return;
+    const settle = (task: AnalysisTask) => {
+      if (task.taskId !== styleTask || task.state === 'queued' || task.state === 'running') return;
+      setStyleTask(null);
+      if (task.state === 'failed' && task.error) setNotice(errorNotice(t, task.error));
+    };
+    const off = api.analysis.onTask(settle);
+    void api.analysis.list().then((list) => list.forEach(settle));
+    return off;
+  }, [styleTask, t]);
+
   // Pictures started here (a contact sheet from the timeline, a comparison from the media list): the
   // viewer opens once the task is done.
   const [framesTask, setFramesTask] = useState<AnalysisTask | null>(null);
@@ -997,7 +1019,16 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 active
                   ? {
                       count: activeResults.length,
-                      node: <AnalysisPanel results={activeResults} shown={laneShown} onToggle={toggleLane} onSeek={(m, f) => goTo({ media: m, frame: f })} onView={viewResult} />,
+                      node: <AnalysisPanel
+                          results={activeResults}
+                          shown={laneShown}
+                          onToggle={toggleLane}
+                          onSeek={(m, f) => goTo({ media: m, frame: f })}
+                          onView={viewResult}
+                          media={activeId}
+                          onStyle={active?.summary?.hasVideo ? () => void startStyle() : undefined}
+                          styleRunning={styleTask !== null}
+                        />,
                     }
                   : undefined
               }
