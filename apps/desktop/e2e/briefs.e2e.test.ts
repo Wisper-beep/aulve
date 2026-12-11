@@ -103,7 +103,8 @@ describe.skipIf(!canRunE2e)('brief e2e (needs uv and a build)', () => {
     // The briefs panel opens on the new brief.
     await page.getByTestId('brief-item-b-0001').waitFor();
     expect(await page.getByTestId('brief-view').getAttribute('data-id')).toBe('b-0001');
-    expect(await page.getByTestId('brief-view').getByTestId('brief-status').getAttribute('data-status')).toBe('sent');
+    // The view opens on the draft; it shows "sent" once the window hears of the send.
+    await page.getByTestId('brief-view').locator('[data-testid=brief-status][data-status=sent]').waitFor();
     await page.screenshot({ path: join(outDir, 'brief-view.png') });
   });
 
