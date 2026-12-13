@@ -25,6 +25,8 @@ import { INTERP_COLOR } from './Interpretation';
 const RULER = 24;
 /** Annotation lane under the ruler. */
 const LANE = 14;
+/** How far from a selection edge (px) the pointer grabs it. */
+const EDGE_GRAB = 8;
 /** Interpretation lane under the annotation lane, only while there is something to show. */
 const INTERP_LANE = 14;
 /** Scan lane under those, while a scan is shown. */
@@ -71,6 +73,10 @@ export interface TimelineProps {
   selection: Selection | null;
   onFrame: (frame: number) => void;
   onSelection: (selection: Selection | null) => void;
+  /** After an edge of the selection was dragged: the range before and after. */
+  onSelectionEdited?: (before: Selection, after: Selection) => void;
+  /** The selection is an annotation's range (dragging its edges retimes it): drawn in this colour. */
+  selectionColor?: string | null;
   annotations?: ResolvedAnnotation[];
   selectedAnnotation?: string | null;
   onSelectAnnotation?: (item: ResolvedAnnotation) => void;
@@ -208,6 +214,8 @@ export function TimelineView({
   selection,
   onFrame,
   onSelection,
+  onSelectionEdited,
+  selectionColor = null,
   annotations = [],
   selectedAnnotation = null,
   onSelectAnnotation,
@@ -248,7 +256,9 @@ export function TimelineView({
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [view, setView] = useState<View>({ scale: 100, scroll: 0 });
-  const drag = useRef<{ anchor: number; anchorSnapped: boolean; x: number; moved: boolean; shift: boolean } | null>(null);
+  const drag = useRef<{ anchor: number; anchorSnapped: boolean; x: number; moved: boolean; shift: boolean; edge?: 'start' | 'end'; before?: Selection; last?: Selection } | null>(null);
+  /** The selection edge under the pointer, which a drag moves. */
+  const [edgeHover, setEdgeHover] = useState<'start' | 'end' | null>(null);
   const showScan = scan !== null && scanShown;
   const events = useMemo(() => (scan ? scanEvents(scan) : []), [scan]);
   const [hover, setHover] = useState<{ event: ScanEvent; x: number } | null>(null);
@@ -356,17 +366,34 @@ export function TimelineView({
       ctx.fillRect(Math.max(endX, 0), RULER, width - Math.max(endX, 0), height - RULER);
     }
 
-    // Selection.
+    // Selection: a tinted span with two edges that can be dragged, each with a handle on the ruler.
     if (selection && selection.mediaId === mediaId) {
       const x0 = x(frameSeconds(tl, selection.start));
       const x1 = x(frameEndSeconds(tl, selection.end));
+      const edge = selectionColor ?? colors.wave;
       ctx.globalAlpha = 0.28;
-      ctx.fillStyle = colors.sel;
+      ctx.fillStyle = selectionColor ?? colors.sel;
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), height);
       ctx.globalAlpha = 1;
-      ctx.fillStyle = colors.wave;
-      ctx.fillRect(x0, 0, 1, height);
-      ctx.fillRect(x1 - 1, 0, 1, height);
+      for (const [side, ex] of [
+        ['start', x0],
+        ['end', x1],
+      ] as const) {
+        const lit = edgeHover === side || drag.current?.edge === side;
+        const w = lit ? 3 : 2;
+        ctx.fillStyle = edge;
+        ctx.fillRect(side === 'start' ? ex : ex - w, 0, w, height);
+        // A bracket-shaped handle on the ruler, outside the span.
+        const hw = lit ? 12 : 9;
+        const hx = side === 'start' ? ex - hw + w : ex - w;
+        ctx.beginPath();
+        ctx.roundRect(hx, 2, hw, RULER - 5, 3);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        const gx = hx + hw / 2 - 1.5;
+        ctx.fillRect(gx, 7, 1, RULER - 15);
+        ctx.fillRect(gx + 2, 7, 1, RULER - 15);
+      }
     }
 
     // Annotation lane: ranges as bars, single frames as diamonds, coloured by mark.
@@ -841,7 +868,7 @@ export function TimelineView({
       ctx.fillStyle = colors.text;
       ctx.fillText(text, lx + 5, ly + 9);
     }
-  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap, sync, showSync, syncHover, syncTop, track, showTrack, trackHover, t]);
+  }, [width, height, view, tl, frame, selection, mediaId, peaks, duration, avgFrame, originSeconds, timeAtX, frameAtX, annotations, selectedAnnotation, selectionColor, edgeHover, interpretation, focusedInterp, theme, scan, showScan, events, hover, scanTop, waveTop, audio, showAudio, sounds, audioHover, snap, sync, showSync, syncHover, syncTop, track, showTrack, trackHover, t]);
 
   /** Scan event under a point of its lane: the nearest within a few pixels, the shortest on a tie. */
   const scanAt = (px: number): ScanEvent | null => {
@@ -979,11 +1006,29 @@ export function TimelineView({
     return best;
   };
 
+  /** The edge of the selection near a point (handles are wider than the line), the nearer one. */
+  const edgeAt = (px: number): 'start' | 'end' | null => {
+    const s = selection && selection.mediaId === mediaId ? selection : null;
+    if (!s) return null;
+    const xs = (sec: number) => (sec - view.scroll) * view.scale;
+    const d0 = Math.abs(px - xs(frameSeconds(tl, s.start)));
+    const d1 = Math.abs(px - xs(frameEndSeconds(tl, s.end)));
+    const near = Math.min(d0, d1);
+    if (near > EDGE_GRAB) return null;
+    return d0 < d1 || (d0 === d1 && px < xs(frameSeconds(tl, s.start))) ? 'start' : 'end';
+  };
+
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    const edge = e.shiftKey ? null : edgeAt(px);
+    if (edge && selection) {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      drag.current = { anchor: 0, anchorSnapped: false, x: px, moved: false, shift: false, edge, before: selection, last: selection };
+      return;
+    }
     if (py >= RULER && py < RULER + LANE && onSelectAnnotation) {
       const hit = annotationAt(px);
       if (hit) {
@@ -1028,8 +1073,29 @@ export function TimelineView({
     const d = drag.current;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const px = e.clientX - rect.left;
+    if (d?.edge && d.before) {
+      if (!d.moved && Math.abs(px - d.x) < 2) return;
+      d.moved = true;
+      const at = pick(px, e.altKey);
+      setSnap(at.target);
+      const b = d.before;
+      // A snapped end is a boundary: the range stops on the frame before it.
+      const next =
+        d.edge === 'start'
+          ? { mediaId, start: Math.min(at.frame, b.end), end: b.end }
+          : { mediaId, start: b.start, end: Math.max(b.start, at.target !== null && at.frame > b.start ? at.frame - 1 : at.frame) };
+      d.last = next;
+      onSelection(next);
+      return;
+    }
     if (!d) {
       const py = e.clientY - rect.top;
+      const edge = edgeAt(px);
+      if (edge !== edgeHover) setEdgeHover(edge);
+      if (edge) {
+        (e.currentTarget as HTMLElement).style.cursor = 'ew-resize';
+        return;
+      }
       const hit = inScanLane(py) ? scanAt(px) : null;
       if (hit?.name !== hover?.event.name || (hit && Math.abs(px - (hover?.x ?? px)) > 40)) setHover(hit ? { event: hit, x: px } : null);
       const synced = inSyncLane(py) ? syncAt(px) : null;
@@ -1051,11 +1117,19 @@ export function TimelineView({
     const d = drag.current;
     drag.current = null;
     setSnap(null);
+    if (d?.edge) {
+      if (d.moved && d.before && d.last && (d.last.start !== d.before.start || d.last.end !== d.before.end)) onSelectionEdited?.(d.before, d.last);
+      return;
+    }
     if (!d || d.moved) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const f = pick(e.clientX - rect.left, e.altKey).frame;
-    if (d.shift && selection && selection.mediaId === mediaId) {
-      onSelection({ mediaId, start: Math.min(selection.start, f), end: Math.max(selection.end, f) });
+    if (d.shift) {
+      // Shift+click: from the playhead to here, or with a range already, move its nearer edge here.
+      const s = selection && selection.mediaId === mediaId ? selection : null;
+      if (!s) onSelection({ mediaId, start: Math.min(frame, f), end: Math.max(frame, f) });
+      else if (f < s.start || (f <= s.end && f - s.start < s.end - f)) onSelection({ mediaId, start: f, end: s.end });
+      else onSelection({ mediaId, start: s.start, end: f });
     } else {
       onFrame(f);
     }
@@ -1153,8 +1227,11 @@ export function TimelineView({
           setAudioHover(null);
           setSyncHover(null);
           setTrackHover(null);
+          if (!drag.current) setEdgeHover(null);
         }}
         data-testid="timeline"
+        data-edge-hover={edgeHover ?? ''}
+        data-selection-bound={selectionColor ? 'true' : undefined}
         data-scale={view.scale}
         data-scroll={view.scroll}
         data-selection={sel ? `${sel.start}-${sel.end}` : ''}

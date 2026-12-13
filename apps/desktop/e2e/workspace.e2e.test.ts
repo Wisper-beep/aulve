@@ -165,6 +165,111 @@ describe.skipIf(!canRunE2e)('workspace e2e (needs uv and a build)', () => {
     await page.getByTestId('nav-media').click();
   });
 
+  it('selects with Shift+click, drags the selection edges, and retimes an annotation by dragging its range', async () => {
+    await h.selectMedia('m1');
+    await h.press('Escape');
+    const timeline = page.getByTestId('timeline');
+    const box = (await timeline.boundingBox())!;
+    const scale = Number(await timeline.getAttribute('data-scale'));
+    const scroll = Number(await timeline.getAttribute('data-scroll'));
+    const xOf = (frame: number) => box.x + ((frame + 0.5) / 30 - scroll) * scale; // the middle of a frame (m1 is 30 fps)
+    const edgeX = (frame: number) => box.x + (frame / 30 - scroll) * scale; // the left edge of a frame
+    const y = box.y + box.height - 24; // below the lanes, over the waveform
+    const selection = () => timeline.getAttribute('data-selection');
+
+    // Shift+click: from the playhead to the point; again: the nearer edge moves.
+    await h.gotoFrame(15);
+    await page.keyboard.down('Shift');
+    await page.mouse.click(xOf(45), y);
+    await waitFor('shift-click range', selection, (v) => v === '15-45');
+    await page.mouse.click(xOf(20), y);
+    await waitFor('nearer edge moved', selection, (v) => v === '20-45');
+    await page.keyboard.up('Shift');
+
+    // The end edge: grabbed a few pixels away from the line, dragged to frame 55.
+    await page.mouse.move(edgeX(46) + 4, y);
+    await waitFor('edge under the pointer', () => timeline.getAttribute('data-edge-hover'), (v) => v === 'end');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: shot('workspace-selection-edge') });
+    await page.mouse.down();
+    await page.mouse.move(xOf(52), y, { steps: 4 });
+    await page.mouse.move(xOf(55), y, { steps: 4 });
+    await page.mouse.up();
+    await waitFor('end dragged', selection, (v) => v === '20-55');
+    await h.expectFrame(15); // dragging an edge does not move the playhead
+
+    // An annotation's range: clicking it selects the range; dragging its end retimes it.
+    await page.getByTestId('ann-row-a-0002').click();
+    await waitFor('annotation range selected', selection, (v) => v === '60-70');
+    expect(await timeline.getAttribute('data-selection-bound')).toBe('true');
+    await page.mouse.move(edgeX(71) + 3, y);
+    await page.mouse.down();
+    await page.mouse.move(xOf(76), y, { steps: 4 });
+    await page.mouse.move(xOf(80), y, { steps: 4 });
+    await page.mouse.up();
+    await waitFor('annotation retimed', () => page.getByTestId('ann-row-a-0002').textContent(), (v) => (v ?? '').includes('02s00f..02s20f'));
+    await waitFor('still bound', () => timeline.getAttribute('data-selection-bound'), (v) => v === 'true');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: shot('workspace-selection-bound') });
+
+    // A drawn shape: clicking its annotation selects it on the picture with the select tool, handles shown.
+    await page.getByTestId('tool-region').click();
+    await page.getByTestId('ann-row-a-0001').click();
+    await waitFor('select tool', () => page.getByTestId('tool-select').getAttribute('aria-checked'), (v) => v === 'true');
+    await waitFor('handles', () => page.locator('[data-handle][data-ann-id="a-0001"]').count(), (n) => n === 4);
+    // It is on one frame: the selection (a-0002's range) stays, no longer bound to an annotation.
+    expect(await selection()).toBe('60-80');
+    expect(await timeline.getAttribute('data-selection-bound')).toBeNull();
+  });
+
+  it('opens a brief and an analysis result as tabs over the preview; closing them comes back to the media', async () => {
+    await page.getByTestId('tab-m1').click();
+    await waitFor('m1 open', activeTab, (id) => id === 'm1');
+    const created = await session.api((a) => a.briefs.create({ title: '标签页里的需求包', goal: 'fix', sources: [{ media: 'm1', range: '0s..1s' }] }));
+    if (!created.ok) throw new Error(created.error.message);
+    const briefId = created.value.id;
+    const tabPage = page.getByTestId('tab-page');
+
+    // From the briefs list: open in a tab. The tab shows the brief; the preview and the timeline are hidden.
+    await page.getByTestId('nav-briefs').click();
+    await page.getByTestId(`brief-item-${briefId}`).click();
+    await page.getByTestId('brief-open-tab').click();
+    await waitFor('brief tab', activeTab, (id) => id === `brief:${briefId}`);
+    expect(await tabPage.getByTestId('brief-view').getAttribute('data-id')).toBe(briefId);
+    expect(await page.getByTestId(`tab-brief:${briefId}`).textContent()).toContain('标签页里的需求包');
+    expect(await page.getByTestId('timeline').isVisible()).toBe(false);
+    await page.screenshot({ path: shot('workspace-brief-tab') });
+
+    // Back to the media: the page goes, the timeline is back; the tree opens the same brief tab again.
+    await page.getByTestId('tab-m1').click();
+    await waitFor('page gone', () => tabPage.count(), (n) => n === 0);
+    expect(await page.getByTestId('timeline').isVisible()).toBe(true);
+    await page.getByTestId('nav-media').click();
+    await page.locator('[data-testid="tree-row"][data-path="briefs"]').click();
+    await page.locator(`[data-testid="tree-row"][data-path="briefs/${briefId}.brief.json"]`).dblclick();
+    await waitFor('brief tab again', activeTab, (id) => id === `brief:${briefId}`);
+    expect((await tabIds()).filter((id) => id === `brief:${briefId}`)).toHaveLength(1);
+
+    // A contact sheet opens in a tab of its own, named by its kind and media.
+    await page.getByTestId('tab-m1').click();
+    await page.getByTestId('frames-button').click();
+    await waitFor('result tab', activeTab, (id) => id?.startsWith('result:') === true, 120_000);
+    await waitFor('sheet shown', () => tabPage.getByTestId('frames-viewer').getAttribute('data-images'), (n) => n === '1', 60_000);
+    const resultKey = (await activeTab())!;
+    expect(await page.getByTestId(`tab-${resultKey}`).textContent()).toContain('m1');
+    await page.screenshot({ path: shot('workspace-result-tab') });
+
+    // Its close button closes the tab; Ctrl+W closes the brief tab; the media is in front again.
+    await page.getByTestId('frames-close').click();
+    await waitFor('result tab closed', tabIds, (ids) => !ids.includes(resultKey));
+    await page.getByTestId(`tab-brief:${briefId}`).click();
+    await h.focusBody();
+    await page.keyboard.press('Control+w');
+    await waitFor('brief tab closed', tabIds, (ids) => !ids.includes(`brief:${briefId}`));
+    expect(await activeTab()).toMatch(/^m\d$/);
+    expect(await page.getByTestId('timeline').isVisible()).toBe(true);
+  });
+
   it('one top bar: logo and menus, no app name; "Reduce motion" in the View menu marks the page and is kept', async () => {
     const bar = page.getByTestId('title-bar');
     expect(await bar.locator('text=Aulve').count()).toBe(0);

@@ -2,7 +2,7 @@
  * Briefs: the list in the side panel and the read view in the inspector.
  */
 import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, DocumentBulletList24Regular, Edit16Regular, Warning16Regular } from '@fluentui/react-icons';
+import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, DocumentBulletList24Regular, Edit16Regular, Open16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus } from '@aulve/core';
 import type { ReactNode } from 'react';
 import type { Annotation, Brief, BriefListing } from '../../../shared/api';
@@ -142,6 +142,7 @@ export function BriefView({
   onMarkDone,
   onReopen,
   onOpenAnnotation,
+  onOpenTab,
   children,
 }: {
   brief: Brief;
@@ -153,6 +154,8 @@ export function BriefView({
   /** Take a brief marked done back to the agent (back to draft if it was never sent). */
   onReopen: () => void;
   onOpenAnnotation: (a: Annotation) => void;
+  /** Open the brief in a tab of the main area (absent when it is shown there). */
+  onOpenTab?: () => void;
   /** The agent's interpretation, shown under the actions. */
   children?: ReactNode;
 }) {
@@ -186,6 +189,11 @@ export function BriefView({
         <Subtitle2 className={styles.mono}>{brief.id}</Subtitle2>
         <StatusBadge status={brief.status} />
         <span className={styles.grow} />
+        {onOpenTab && (
+          <Tooltip content={t('brief.openTab')} relationship="label">
+            <Button size="small" appearance="subtle" icon={<Open16Regular />} onClick={onOpenTab} data-testid="brief-open-tab" />
+          </Tooltip>
+        )}
         <Tooltip content={t('brief.edit')} relationship="label">
           <Button size="small" appearance="subtle" icon={<Edit16Regular />} onClick={onEdit} data-testid="brief-edit" />
         </Tooltip>

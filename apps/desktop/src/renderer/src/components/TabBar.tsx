@@ -1,12 +1,12 @@
 /**
- * Tabs over the preview (docs/01-DESIGN.md section 18, workspace): one per open media. The marker
+ * Tabs over the main area (docs/01-DESIGN.md section 18, workspace): media, briefs and analysis
+ * results, each its own tab. The marker
  * under the active tab slides over and stretches on the way (global.css, .aulve-liquid). A middle
  * click or the cross closes a tab; Ctrl+W and Ctrl+Tab are handled by the window.
  */
 import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Dismiss12Regular, MusicNote216Regular, Video16Regular } from '@fluentui/react-icons';
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { MediaItem } from '../../../shared/api';
+import { Dismiss12Regular } from '@fluentui/react-icons';
+import { type ReactElement, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 
 const useStyles = makeStyles({
@@ -66,8 +66,18 @@ const useStyles = makeStyles({
   markerFill: { display: 'block', width: '100%', height: '100%', borderRadius: '2px', backgroundColor: tokens.colorBrandBackground },
 });
 
+/** One tab: `key` is a media id, `brief:<id>` or `result:<file>`. */
+export interface TabItem {
+  key: string;
+  label: string;
+  /** A short id beside the label (m1, b-0002). */
+  sub?: string;
+  icon: ReactElement;
+  title?: string;
+}
+
 export interface TabBarProps {
-  tabs: MediaItem[];
+  tabs: TabItem[];
   activeId: string | null;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
@@ -91,39 +101,38 @@ export function TabBar({ tabs, activeId, onSelect, onClose }: TabBarProps) {
   if (tabs.length === 0) return null;
   return (
     <div className={styles.bar} ref={barRef} role="tablist" data-testid="tab-bar">
-      {tabs.map((m) => {
-        const active = m.ref.id === activeId;
-        const name = m.ref.label ?? m.absPath.split(/[\\/]/).pop() ?? m.ref.id;
+      {tabs.map((tab) => {
+        const active = tab.key === activeId;
         return (
           <div
-            key={m.ref.id}
+            key={tab.key}
             role="tab"
             tabIndex={0}
             aria-selected={active}
             className={mergeClasses(styles.tab, active && styles.active, 'aulve-appear')}
-            title={m.absPath}
-            onClick={() => onSelect(m.ref.id)}
-            onAuxClick={(e) => e.button === 1 && onClose(m.ref.id)}
-            onKeyDown={(e) => e.key === 'Enter' && onSelect(m.ref.id)}
-            onMouseEnter={() => setHover(m.ref.id)}
-            onMouseLeave={() => setHover((h) => (h === m.ref.id ? null : h))}
-            data-tab={m.ref.id}
-            data-testid={`tab-${m.ref.id}`}
+            title={tab.title ?? tab.label}
+            onClick={() => onSelect(tab.key)}
+            onAuxClick={(e) => e.button === 1 && onClose(tab.key)}
+            onKeyDown={(e) => e.key === 'Enter' && onSelect(tab.key)}
+            onMouseEnter={() => setHover(tab.key)}
+            onMouseLeave={() => setHover((h) => (h === tab.key ? null : h))}
+            data-tab={tab.key}
+            data-testid={`tab-${tab.key}`}
           >
-            <span className={mergeClasses(styles.icon, active && styles.iconActive)}>{m.summary && !m.summary.hasVideo ? <MusicNote216Regular /> : <Video16Regular />}</span>
-            <span className={styles.label}>{name}</span>
-            <span className={styles.id}>{m.ref.id}</span>
+            <span className={mergeClasses(styles.icon, active && styles.iconActive)}>{tab.icon}</span>
+            <span className={styles.label}>{tab.label}</span>
+            {tab.sub && <span className={styles.id}>{tab.sub}</span>}
             <span
               role="button"
               tabIndex={-1}
               aria-label={t('tabs.close')}
               title={t('tabs.close')}
-              className={mergeClasses(styles.close, (active || hover === m.ref.id) && styles.closeShown, 'aulve-press')}
+              className={mergeClasses(styles.close, (active || hover === tab.key) && styles.closeShown, 'aulve-press')}
               onClick={(e) => {
                 e.stopPropagation();
-                onClose(m.ref.id);
+                onClose(tab.key);
               }}
-              data-testid={`tab-close-${m.ref.id}`}
+              data-testid={`tab-close-${tab.key}`}
             >
               <Dismiss12Regular />
             </span>

@@ -8,7 +8,6 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AnalysisTask } from '../../../shared/api';
 import { type MessageKey, hasMessage, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
-import { FramesViewer } from './FramesViewer';
 
 const api = window.aulve;
 
@@ -67,7 +66,7 @@ export function useAnalysisTasks(projectDir: string | null): AnalysisTask[] {
   return tasks;
 }
 
-export function TaskStatus({ projectDir }: { projectDir: string | null }) {
+export function TaskStatus({ projectDir, onView }: { projectDir: string | null; /** Open a finished task's pictures (in a tab). */ onView: (task: AnalysisTask) => void }) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -106,7 +105,14 @@ export function TaskStatus({ projectDir }: { projectDir: string | null }) {
         </div>
         <div className={styles.list}>
           {[...shown].reverse().map((task) => (
-            <TaskItem key={task.taskId} task={task} />
+            <TaskItem
+              key={task.taskId}
+              task={task}
+              onView={() => {
+                setOpen(false);
+                onView(task);
+              }}
+            />
           ))}
         </div>
       </PopoverSurface>
@@ -114,12 +120,11 @@ export function TaskStatus({ projectDir }: { projectDir: string | null }) {
   );
 }
 
-function TaskItem({ task }: { task: AnalysisTask }) {
+function TaskItem({ task, onView }: { task: AnalysisTask; onView: () => void }) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
   const [cancelling, setCancelling] = useState(false);
-  const [viewing, setViewing] = useState(false);
   const pictures = (task.kind === 'frames' || task.kind === 'compare' || task.kind === 'track') && task.state === 'done' && task.result && Object.keys(task.result.files).length > 0;
   const kindKey = `tasks.kind.${task.kind}`;
   const name = hasMessage(kindKey) ? t(kindKey) : task.title;
@@ -141,7 +146,7 @@ function TaskItem({ task }: { task: AnalysisTask }) {
         </span>
         {task.meta.source === 'agent' && <Bot16Regular aria-label={t('tasks.byAgent')} />}
         {pictures && (
-          <Button size="small" appearance="subtle" icon={<Image16Regular />} onClick={() => setViewing(true)} data-testid={`task-view-${task.taskId}`}>
+          <Button size="small" appearance="subtle" icon={<Image16Regular />} onClick={onView} data-testid={`task-view-${task.taskId}`}>
             {t('frames.open')}
           </Button>
         )}
@@ -160,7 +165,6 @@ function TaskItem({ task }: { task: AnalysisTask }) {
           {task.error.code}: {task.error.message}
         </Caption1>
       )}
-      {pictures && <FramesViewer task={viewing ? task : null} onClose={() => setViewing(false)} />}
     </div>
   );
 }

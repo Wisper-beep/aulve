@@ -32,12 +32,16 @@ import {
   RectangleLandscape20Regular,
   CheckmarkCircle16Filled,
   Dismiss16Regular,
+  DocumentText16Regular,
   DocumentText20Regular,
   ErrorCircle16Filled,
   Folder20Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
+  Image16Regular,
+  MusicNote216Regular,
   NoteEdit20Regular,
+  Video16Regular,
   Video20Regular,
 } from '@fluentui/react-icons';
 import { type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -84,16 +88,16 @@ import { BriefComposer, type ComposerInit, type SourceOption } from './component
 import { BriefView, BriefsPanel } from './components/Briefs';
 import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
-import { FramesViewer } from './components/FramesViewer';
+import { FramesViewer, framesTitle } from './components/FramesViewer';
 import { TaskStatus } from './components/TaskStatus';
-import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
+import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, markColor, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
 import { Inspector, isEngineBusy } from './components/Inspector';
 import { AnnotationsView } from './components/AnnotationsView';
 import { FileTree } from './components/FileTree';
 import { MediaPanel } from './components/MediaPanel';
-import { TabBar } from './components/TabBar';
+import { TabBar, type TabItem } from './components/TabBar';
 import { TitleBar } from './components/TitleBar';
 import { folderName } from './components/common';
 import { Preview } from './components/Preview';
@@ -122,6 +126,27 @@ const TOOLS: Array<[Tool, ReactElement, MessageKey]> = [
   ['path', <ArrowUpRight20Regular key="path" />, 'ann.tool.path'],
   ['stroke', <Pen20Regular key="stroke" />, 'ann.tool.stroke'],
 ];
+
+/** A tab key that names a media (not a brief or an analysis result). */
+const isMediaKey = (key: string) => !key.startsWith('brief:') && !key.startsWith('result:');
+
+/** A result from the catalog shown as if from a task (its images are read by result file). */
+function resultTask(info: AnalysisResultInfo): AnalysisTask {
+  return {
+    taskId: `result:${info.file}`,
+    kind: info.kind,
+    title: info.kind,
+    params: info.params,
+    meta: { media: info.media },
+    state: 'done',
+    progress: { fraction: 1, message: null },
+    cached: true,
+    createdAt: info.writtenAt,
+    startedAt: null,
+    finishedAt: info.writtenAt,
+    result: { summary: info.summary, file: info.file, files: info.images },
+  };
+}
 
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -160,12 +185,25 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [selection, setSelection] = useState<Selection | null>(null);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
-  /** Open tabs (media ids, in order) and where each one was left (docs/01-DESIGN.md section 18, workspace). */
+  /**
+   * Open tabs, in order, and where each media tab was left (docs/01-DESIGN.md section 18, workspace).
+   * A key is a media id, `brief:<id>` or `result:<file>`; the active tab is a media (preview and
+   * timeline) or a page over them.
+   */
   const [tabs, setTabs] = useState<string[]>([]);
+  const [activeTab, setActiveTab] = useState<string | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  /** The next change of the active media leaves the active tab alone (closing a media tab behind a page). */
+  const keepTab = useRef(false);
+  /** Result tabs opened from a task this session (after a restart they come from the catalog). */
+  const [resultTasks, setResultTasks] = useState<Record<string, AnalysisTask>>({});
   const tabView = useRef(new Map<string, { frame: number; selection: Selection | null }>());
   /** Side panel: media list or briefs list. */
   const [panel, setPanel] = useState<SidePanel | null>('media');
   const [ping, setPing] = useState<{ id: string; n: number } | null>(null);
+  /** The selection was taken from this annotation's range: dragging its edges retimes it. */
+  const [bound, setBound] = useState<{ id: string; mediaId: string; start: number; end: number } | null>(null);
   const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
   /** Briefs waiting for the person to look at the agent's interpretation. */
   const awaiting = briefs.briefs.filter((b) => b.status === 'interpreted').length;
@@ -284,14 +322,13 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   // Pictures started here (a contact sheet from the timeline, a comparison from the media list): the
   // viewer opens once the task is done.
   const [framesTask, setFramesTask] = useState<AnalysisTask | null>(null);
-  const [framesShown, setFramesShown] = useState<AnalysisTask | null>(null);
   useEffect(() => setFramesTask(null), [activeId]);
   const startPictures = useCallback(
     async (kind: 'frames' | 'compare' | 'track', params: Record<string, unknown>) => {
       if (!activeId) return;
       const r = await api.analysis.start({ media: activeId, kind, params: { label: `${activeId}@`, ...params } });
       if (!r.ok) return setNotice(errorNotice(t, r.error));
-      if (r.value.state === 'done') setFramesShown(r.value);
+      if (r.value.state === 'done') openResult(r.value);
       else if (r.value.state === 'failed' && r.value.error) setNotice(errorNotice(t, r.value.error));
       else setFramesTask(r.value);
     },
@@ -303,7 +340,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const settle = (task: AnalysisTask) => {
       if (task.taskId !== framesTaskId || task.state === 'queued' || task.state === 'running') return;
       setFramesTask(null);
-      if (task.state === 'done') setFramesShown(task);
+      if (task.state === 'done') openResult(task);
       else if (task.error) setNotice(errorNotice(t, task.error));
     };
     const off = api.analysis.onTask(settle);
@@ -357,21 +394,14 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const laneShown: Record<LaneKind, boolean> = { scan: scanShown, audio: audioShown, sync: syncShown, track: trackShown };
   const toggleLane = (kind: LaneKind) => ({ scan: setScanShown, audio: setAudioShown, sync: setSyncShown, track: setTrackShown })[kind]((v) => !v);
   /** The pictures of a result in the viewer, as if from a task (images are read by result file). */
-  const viewResult = (info: AnalysisResultInfo) =>
-    setFramesShown({
-      taskId: `result:${info.file}`,
-      kind: info.kind,
-      title: info.kind,
-      params: info.params,
-      meta: { media: info.media },
-      state: 'done',
-      progress: { fraction: 1, message: null },
-      cached: true,
-      createdAt: info.writtenAt,
-      startedAt: null,
-      finishedAt: info.writtenAt,
-      result: { summary: info.summary, file: info.file, files: info.images },
-    });
+  const viewResult = (info: AnalysisResultInfo) => openResult(resultTask(info));
+  /** Open a finished task's (or a result's) pictures in a tab. */
+  function openResult(task: AnalysisTask) {
+    if (!task.result) return;
+    const key = `result:${task.result.file}`;
+    setResultTasks((m) => ({ ...m, [key]: task }));
+    openTab(key);
+  }
 
   // Briefs of the project, reloaded whenever a brief file changes.
   const reloadBriefs = useCallback(() => {
@@ -467,14 +497,19 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const prev = prevActive.current;
     if (prev && prev !== activeId) tabView.current.set(prev, { frame: frameRef.current, selection: selectionRef.current });
     prevActive.current = activeId;
+    const keep = keepTab.current;
+    keepTab.current = false;
     if (!activeId) return;
     setTabs((ts) => (ts.includes(activeId) ? ts : [...ts, activeId]));
+    if (!keep) setActiveTab(activeId);
     const saved = tabView.current.get(activeId);
     if (saved && !pendingGo.current) pendingGo.current = { media: activeId, frame: saved.frame, selection: saved.selection };
   }, [activeId]);
   useEffect(() => {
     tabView.current.clear();
     prevActive.current = null;
+    setActiveTab(null);
+    setResultTasks({});
     if (!project) return setTabs([]);
     try {
       const saved = JSON.parse(localStorage.getItem(`aulve.tabs:${project.dir}`) ?? 'null') as { tabs?: unknown } | null;
@@ -487,22 +522,44 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   useEffect(() => {
     if (!project) return;
     // The media on screen keeps its tab: just after an import it can be active before the list has it.
-    const known = tabs.filter((id) => id === activeId || media.some((m) => m.ref.id === id));
+    const known = tabs.filter((id) => !isMediaKey(id) || id === activeId || media.some((m) => m.ref.id === id));
     if (media.length > 0 && known.length !== tabs.length) return setTabs(known);
     localStorage.setItem(`aulve.tabs:${project.dir}`, JSON.stringify({ tabs }));
   }, [tabs, media, activeId, project?.dir]); // eslint-disable-line react-hooks/exhaustive-deps
-  const closeTab = (id: string) => {
-    tabView.current.delete(id);
-    const i = tabs.indexOf(id);
-    const next = tabs.filter((x) => x !== id);
+  const selectTab = (key: string) => {
+    if (isMediaKey(key) && key !== activeIdRef.current) setActiveId(key);
+    setActiveTab(key);
+  };
+  const openTab = (key: string) => {
+    setTabs((ts) => (ts.includes(key) ? ts : [...ts, key]));
+    setActiveTab(key);
+  };
+  const closeTab = (key: string) => {
+    tabView.current.delete(key);
+    const i = tabs.indexOf(key);
+    const next = tabs.filter((x) => x !== key);
     setTabs(next);
-    if (id === activeIdRef.current) setActiveId(next[Math.min(i, next.length - 1)] ?? null);
+    let tab = activeTabRef.current;
+    if (key === tab) {
+      tab = next[Math.min(i, next.length - 1)] ?? null;
+      setActiveTab(tab);
+    }
+    if (tab && isMediaKey(tab)) {
+      if (tab !== activeIdRef.current) setActiveId(tab);
+    } else if (key === activeIdRef.current) {
+      // A page stays in front; the media behind it is another open one (or none).
+      keepTab.current = true;
+      setActiveId(next.find(isMediaKey) ?? null);
+    }
   };
   const cycleTab = (step: number) => {
-    if (tabs.length < 2 || !activeId) return;
-    const i = tabs.indexOf(activeId);
-    setActiveId(tabs[(i + step + tabs.length) % tabs.length]!);
+    if (tabs.length < 2 || !activeTab) return;
+    const i = tabs.indexOf(activeTab);
+    selectTab(tabs[(i + step + tabs.length) % tabs.length]!);
   };
+  useEffect(() => {
+    if (activeTab?.startsWith('brief:')) setActiveBriefId(activeTab.slice('brief:'.length));
+  }, [activeTab]);
   const closeTabRef = useRef(closeTab);
   closeTabRef.current = closeTab;
   const cycleTabRef = useRef(cycleTab);
@@ -510,9 +567,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.key.toLowerCase() === 'w' && activeIdRef.current) {
+      if (e.key.toLowerCase() === 'w' && activeTabRef.current) {
         e.preventDefault();
-        closeTabRef.current(activeIdRef.current);
+        closeTabRef.current(activeTabRef.current);
       } else if (e.key === 'Tab') {
         e.preventDefault();
         cycleTabRef.current(e.shiftKey ? -1 : 1);
@@ -705,7 +762,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       const a = allAnnotations.find((x) => x.id === g.annotation) ?? annotations.find((x) => x.id === g.annotation);
       const r = a ? resolveAnnotations([a], activeId, frameTimeline)[0] : undefined;
       if (r && r.start >= 0) {
-        g = { ...g, frame: r.start, selection: r.end > r.start ? { mediaId: activeId, start: r.start, end: r.end } : g.selection };
+        g = { ...g, frame: r.start, selection: { mediaId: activeId, start: r.start, end: r.end } };
+        setBound({ id: r.a.id, mediaId: activeId, start: r.start, end: r.end });
+        if (GEOMETRY_KINDS.includes(r.a.kind)) setTool('select');
         setPing((p) => ({ id: r.a.id, n: (p?.n ?? 0) + 1 }));
       }
     }
@@ -716,6 +775,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     }
   };
   const goTo = (g: { media: string; frame?: number; annotation?: string; jump?: boolean }) => {
+    setActiveTab(g.media);
     if (g.media === activeId && frameTimeline) return applyGo(g, frameTimeline.count);
     pendingGo.current = g;
     if (g.media !== activeId) setActiveId(g.media);
@@ -735,6 +795,63 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     if (panel !== 'briefs' || !openInterp?.value || !activeId) return [];
     return openInterp.value.elements.flatMap((el, index) => (el.media === activeId && el.frames ? [{ index, start: el.frames[0], end: el.frames[1] }] : []));
   }, [panel, openInterp, activeId]);
+  /** A brief with the agent's interpretation: in the side panel, or in a tab (inTab). */
+  const renderBrief = (b: Brief, inTab: boolean) => (
+    <BriefView
+      key={b.id}
+      brief={b}
+      annotations={allAnnotations}
+      onEdit={() => openComposer(b)}
+      onSend={() => void sendBrief(b.id).then(reloadBriefs)}
+      onMarkDone={() => void setBriefStatus(b.id, 'done')}
+      onReopen={() => void setBriefStatus(b.id, b.sent_at ? 'sent' : 'draft')}
+      onOpenAnnotation={openAnnotation}
+      onOpenTab={inTab ? undefined : () => openBriefTab(b.id)}
+    >
+      {activeBrief?.id === b.id && (
+        <InterpretationCard
+          briefId={b.id}
+          briefStatus={b.status}
+          interpretation={openInterp?.value ?? null}
+          error={openInterp?.error}
+          rejected={openInterp?.rejected}
+          relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(b.id)}`}
+          focused={interpFocus}
+          onRespond={(feedback) => respondToInterp(b.id, feedback)}
+          onJump={(index, el) => {
+            setInterpFocus(index);
+            if (el.media && el.frames) goTo({ media: el.media, frame: el.frames[0] });
+          }}
+        />
+      )}
+    </BriefView>
+  );
+  const openBriefTab = (id: string) => {
+    setActiveBriefId(id);
+    openTab(`brief:${id}`);
+  };
+  /** The active tab when it is a page (a brief or an analysis result) over the preview and timeline. */
+  const pageTab = activeTab && !isMediaKey(activeTab) ? activeTab : null;
+  const pageBrief = pageTab?.startsWith('brief:') ? (briefs.briefs.find((b) => `brief:${b.id}` === pageTab) ?? null) : null;
+  const resultOf = (key: string): AnalysisTask | null => {
+    const info = catalog.find((r) => `result:${r.file}` === key);
+    return info ? resultTask(info) : (resultTasks[key] ?? null);
+  };
+  const pageResult = pageTab?.startsWith('result:') ? resultOf(pageTab) : null;
+  const tabItems: TabItem[] = tabs.flatMap((key): TabItem[] => {
+    if (key.startsWith('brief:')) {
+      const b = briefs.briefs.find((x) => `brief:${x.id}` === key);
+      const id = key.slice('brief:'.length);
+      return [{ key, label: b?.title || id, sub: id, icon: <DocumentText16Regular />, title: b?.title }];
+    }
+    if (key.startsWith('result:')) {
+      const task = resultOf(key);
+      return [{ key, label: task ? framesTitle(task, t) : key.split('/').pop()!, sub: task?.meta.media, icon: <Image16Regular />, title: key.slice('result:'.length) }];
+    }
+    const m = media.find((x) => x.ref.id === key);
+    if (!m) return [];
+    return [{ key, label: m.ref.label ?? m.absPath.split(/[\\/]/).pop() ?? key, sub: key, icon: m.summary && !m.summary.hasVideo ? <MusicNote216Regular /> : <Video16Regular />, title: m.absPath }];
+  });
   const canCompose = Boolean(project && active && frameTimeline);
 
   // Mirror what is on screen to the main process for MCP (aulve_get_selection), at most every 150 ms.
@@ -760,12 +877,30 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   }, [uiKey]);
   useEffect(() => () => clearTimeout(uiTimer.current ?? undefined), []);
 
+  /** Select an annotation for editing: its range becomes the selection (its edges retime it) and a
+   * shape on the picture is ready to move or resize. */
   const selectAnnotation = (item: ResolvedAnnotation) => {
     setSelectedAnn(item.a.id);
+    // A range is taken as the selection, ready to be retimed by its edges; a single frame (a shape on
+    // one frame) leaves the selection alone: there is nothing to drag, and the person's range stays.
+    if (item.start >= 0 && item.end > item.start && activeId) {
+      setSelection({ mediaId: activeId, start: item.start, end: item.end });
+      setBound({ id: item.a.id, mediaId: activeId, start: item.start, end: item.end });
+    }
+    if (GEOMETRY_KINDS.includes(item.a.kind)) setTool('select');
     if (item.start >= 0 && (frameRef.current < item.start || frameRef.current > item.end)) {
       setPlaying(false);
       setFrame(item.start);
     }
+  };
+  const boundItem =
+    bound && sel && bound.id === selectedAnn && bound.mediaId === sel.mediaId && bound.start === sel.start && bound.end === sel.end ? (resolved.find((i) => i.a.id === bound.id) ?? null) : null;
+  /** An edge of the selection was dragged: when it was an annotation's range, the annotation follows. */
+  const onSelectionEdited = (before: Selection, after: Selection) => {
+    if (!bound || !frameTimeline || bound.id !== selectedAnn || bound.mediaId !== before.mediaId || bound.start !== before.start || bound.end !== before.end) return;
+    const at = after.end > after.start ? `${formatFrame(frameTimeline, after.start)}..${formatFrame(frameTimeline, after.end)}` : formatFrame(frameTimeline, after.start);
+    setBound({ ...bound, start: after.start, end: after.end });
+    void patchAnnotation(bound.id, { at });
   };
   // The keyboard handler is registered once per media; it reads the latest state and actions here.
   const uiRef = useRef({ tool, selectedAnn, composerOpen: composer !== null });
@@ -989,7 +1124,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               {panel === 'media' ? (
                 <>
                   <div className={styles.mediaSection}>
-                    <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
+                    <MediaPanel items={media} activeId={activeId} onSelect={selectTab} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
                     {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
                   </div>
                   <FileTree
@@ -998,17 +1133,17 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     media={media}
                     activeMediaId={activeId}
                     refreshKey={[project, briefs, allAnnotations.length, catalog.length]}
-                    onOpenMedia={setActiveId}
+                    onOpenMedia={selectTab}
                     onAddMedia={(path) => void importDropped([path])}
-                    onOpenBrief={(id) => {
-                      setPanel('briefs');
-                      setActiveBriefId(id);
-                    }}
-                    onOpenFile={(path) =>
+                    onOpenBrief={openBriefTab}
+                    onOpenFile={(path) => {
+                      // An analysis result opens in a tab; anything else in its own program.
+                      const info = catalog.find((r) => r.file === path);
+                      if (info) return viewResult(info);
                       void api.project.openFile(path).then((r) => {
                         if (!r.ok) setNotice(errorNotice(t, r.error));
-                      })
-                    }
+                      });
+                    }}
                   />
                 </>
               ) : panel === 'annotations' ? (
@@ -1021,8 +1156,23 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           )}
 
           <main className={styles.main}>
-            {project && <TabBar tabs={tabs.flatMap((id) => media.find((m) => m.ref.id === id) ?? [])} activeId={activeId} onSelect={setActiveId} onClose={closeTab} />}
-            <div className={styles.mainTop}>
+            {project && <TabBar tabs={tabItems} activeId={activeTab} onSelect={selectTab} onClose={closeTab} />}
+            {pageTab && (
+              <div className={styles.page} data-testid="tab-page" data-tab={pageTab}>
+                {pageTab.startsWith('brief:') ? (
+                  pageBrief ? (
+                    <div className={styles.pageInner}>{renderBrief(pageBrief, true)}</div>
+                  ) : (
+                    <EmptyHint icon={<DocumentText20Regular />} text={t('tabs.missing')} />
+                  )
+                ) : pageResult ? (
+                  <FramesViewer task={pageResult} onClose={() => closeTab(pageTab)} />
+                ) : (
+                  <EmptyHint icon={<Image16Regular />} text={t('tabs.missing')} />
+                )}
+              </div>
+            )}
+            <div className={styles.mainTop} style={pageTab ? { display: 'none' } : undefined}>
               {project && active && timeline ? (
                 <Preview
                   item={active}
@@ -1056,7 +1206,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       selectedId={selectedAnn}
                       tool={tool}
                       interactive={!playing}
-                      onSelect={setSelectedAnn}
+                      onSelect={(id) => {
+                        const item = id ? resolved.find((i) => i.a.id === id) : undefined;
+                        if (item) selectAnnotation(item);
+                        else setSelectedAnn(id);
+                      }}
                       onCreate={onDraw}
                       onGeometry={(id, geometry) => void patchAnnotation(id, { geometry })}
                       ping={ping}
@@ -1083,7 +1237,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               )}
             </div>
             {project && (
-              <div className={styles.mainBottom} style={{ height: `min(${sizes.timeline}px, calc(100vh - 300px))` }}>
+              <div className={styles.mainBottom} style={{ height: `min(${sizes.timeline}px, calc(100vh - 300px))`, ...(pageTab && { display: 'none' }) }}>
                 <ResizeHandle edge="top" value={sizes.timeline} onChange={(v) => setSize('timeline', v)} onReset={() => resetSize('timeline')} label={t('layout.resizeTimeline')} />
                 {active && timeline ? (
                   <TimelineView
@@ -1098,6 +1252,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       setFrame(f);
                     }}
                     onSelection={setSelection}
+                    onSelectionEdited={onSelectionEdited}
+                    selectionColor={boundItem ? markColor(boundItem.a) : null}
                     annotations={resolved}
                     selectedAnnotation={selectedAnn}
                     onSelectAnnotation={selectAnnotation}
@@ -1170,31 +1326,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               }
               handle={<ResizeHandle edge="left" value={sizes.inspector} onChange={(v) => setSize('inspector', v)} onReset={() => resetSize('inspector')} label={t('layout.resizeInspector')} />}
               top={
-                panel === 'briefs' && activeBrief ? (
-                  <BriefView
-                    brief={activeBrief}
-                    annotations={allAnnotations}
-                    onEdit={() => openComposer(activeBrief)}
-                    onSend={() => void sendBrief(activeBrief.id).then(reloadBriefs)}
-                    onMarkDone={() => void setBriefStatus(activeBrief.id, 'done')}
-                    onReopen={() => void setBriefStatus(activeBrief.id, activeBrief.sent_at ? 'sent' : 'draft')}
-                    onOpenAnnotation={openAnnotation}
-                  >
-                    <InterpretationCard
-                      briefId={activeBrief.id}
-                      briefStatus={activeBrief.status}
-                      interpretation={openInterp?.value ?? null}
-                      error={openInterp?.error}
-                      rejected={openInterp?.rejected}
-                      relativePath={`${INTERPRETATIONS_DIR}/${interpretationFileName(activeBrief.id)}`}
-                      focused={interpFocus}
-                      onRespond={(feedback) => respondToInterp(activeBrief.id, feedback)}
-                      onJump={(index, el) => {
-                        setInterpFocus(index);
-                        if (el.media && el.frames) goTo({ media: el.media, frame: el.frames[0] });
-                      }}
-                    />
-                  </BriefView>
+                // A brief open in a tab is not shown twice: the panel goes back to the media's annotations.
+                panel === 'briefs' && activeBrief && pageTab !== `brief:${activeBrief.id}` ? (
+                  renderBrief(activeBrief, false)
                 ) : active && frameTimeline ? (
                   <AnnotationPanel
                     mediaId={active.ref.id}
@@ -1233,9 +1367,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           <footer className={styles.status}>
             <EngineStatus engine={engine} />
             <McpStatus />
-            <TaskStatus projectDir={project?.dir ?? null} />
+            <TaskStatus projectDir={project?.dir ?? null} onView={openResult} />
           </footer>
-          <FramesViewer task={framesShown} onClose={() => setFramesShown(null)} />
 
           {/* Notices sit over the preview column only, so they never cover the panels or the inspector. */}
           {notice && (

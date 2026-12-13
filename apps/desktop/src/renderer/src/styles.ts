@@ -124,6 +124,9 @@ export const useShellStyles = makeStyles({
     backgroundColor: tokens.colorNeutralStroke2,
   },
   mainTop: { flexGrow: 1, minHeight: '120px', display: 'flex', flexDirection: 'column' },
+  /** A brief or an analysis result in a tab: takes the preview's and the timeline's room. */
+  page: { flexGrow: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto', backgroundColor: tokens.colorNeutralBackground1 },
+  pageInner: { width: '100%', maxWidth: '880px', margin: '0 auto', padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalL}`, boxSizing: 'border-box' },
   mainBottom: { position: 'relative', flexShrink: 0, display: 'flex', flexDirection: 'column', minHeight: '120px' },
   pane: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, backgroundColor: tokens.colorNeutralBackground1 },
   paneHeader: {

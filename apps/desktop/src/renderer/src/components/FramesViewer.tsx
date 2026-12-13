@@ -3,8 +3,8 @@
  * analysis section), the same ones an agent gets from aulve_frames / aulve_compare / aulve_track, so
  * the person can see what the agent looked at.
  */
-import { Body1, Button, Caption1, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Spinner, makeStyles, tokens } from '@fluentui/react-components';
-import { Bot16Regular } from '@fluentui/react-icons';
+import { Body1, Button, Caption1, Spinner, Subtitle1, makeStyles, tokens } from '@fluentui/react-components';
+import { Bot16Regular, Dismiss16Regular } from '@fluentui/react-icons';
 import { useEffect, useState } from 'react';
 import type { AnalysisTask } from '../../../shared/api';
 import { type MessageKey, useI18n } from '../i18n';
@@ -12,14 +12,37 @@ import { type MessageKey, useI18n } from '../i18n';
 const api = window.aulve;
 
 const useStyles = makeStyles({
-  surface: { maxWidth: 'min(1240px, 94vw)', width: 'fit-content', minWidth: 'min(480px, 94vw)' },
-  content: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS, maxHeight: '72vh', overflowY: 'auto' },
+  page: { flexGrow: 1, minHeight: 0, overflowY: 'auto', backgroundColor: tokens.colorNeutralBackground1 },
+  head: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalL}`,
+    backgroundColor: tokens.colorNeutralBackground1,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+  },
+  title: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  content: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS, padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalL}`, maxWidth: '1240px' },
   meta: { color: tokens.colorNeutralForeground3, display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalXS, flexWrap: 'wrap' },
   fits: { display: 'flex', flexDirection: 'column', gap: '2px', color: tokens.colorNeutralForeground2 },
   mono: { fontFamily: tokens.fontFamilyMonospace },
-  image: { display: 'block', maxWidth: '100%', height: 'auto', borderRadius: tokens.borderRadiusMedium, imageRendering: 'auto' },
+  // Never stretched by the column: a picture is shown at its own size or smaller.
+  image: { display: 'block', alignSelf: 'flex-start', maxWidth: '100%', height: 'auto', borderRadius: tokens.borderRadiusMedium, imageRendering: 'auto' },
 });
 
+/** The title of a result's tab and page. */
+export function framesTitle(task: AnalysisTask, t: ReturnType<typeof useI18n>['t']): string {
+  const s = (task.result?.summary ?? {}) as { view?: string };
+  if (task.kind === 'compare') return t('frames.compareTitle', { original: task.meta.media ?? '', replica: typeof task.params.otherLabel === 'string' ? task.params.otherLabel.replace(/@$/, '') : '' });
+  if (task.kind === 'track') return t('frames.trackTitle');
+  if (task.kind !== 'frames') return t(`tasks.kind.${task.kind}` as MessageKey);
+  return t(`frames.view.${s.view ?? 'sheet'}` as MessageKey);
+}
+
+/** A result's pictures and numbers, shown in a tab of the main area (it replaces a dialog). */
 export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onClose: () => void }) {
   const styles = useStyles();
   const { t } = useI18n();
@@ -67,11 +90,11 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
   /** Another kind's pictures (the audio spectrogram), opened from the analysis section. */
   const isOther = Boolean(task && !isCompare && !isTrack && task.kind !== 'frames');
   const other = typeof task?.params.otherLabel === 'string' ? task.params.otherLabel.replace(/@$/, '') : '';
+  if (!task) return null;
   return (
-    <Dialog open={task !== null} onOpenChange={(_e, d) => !d.open && onClose()}>
-      <DialogSurface className={styles.surface} data-testid="frames-viewer" data-images={images?.filter((i) => i.url).length ?? 0}>
-        <DialogBody>
-          <DialogTitle>
+    <div className={styles.page} data-testid="frames-viewer" data-images={images?.filter((i) => i.url).length ?? 0}>
+        <div className={styles.head}>
+          <Subtitle1 className={styles.title}>
             {isCompare
               ? t('frames.compareTitle', { original: media ?? '', replica: other })
               : isTrack
@@ -80,8 +103,12 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
                   ? `${t(`tasks.kind.${task!.kind}` as MessageKey)} · ${media ?? ''}`
                   : t(`frames.view.${s.view ?? 'sheet'}` as MessageKey)}
             {!isCompare && !isOther && media && s.range ? ` · ${media}@${s.range}` : ''}
-          </DialogTitle>
-          <DialogContent className={styles.content}>
+          </Subtitle1>
+          <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={onClose} data-testid="frames-close">
+            {t('frames.close')}
+          </Button>
+        </div>
+        <div className={styles.content}>
             <Caption1 className={styles.meta}>
               {isOther
                 ? ''
@@ -122,14 +149,7 @@ export function FramesViewer({ task, onClose }: { task: AnalysisTask | null; onC
                 ),
               )
             )}
-          </DialogContent>
-          <DialogActions>
-            <Button appearance="primary" onClick={onClose} data-testid="frames-close">
-              {t('frames.close')}
-            </Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
+        </div>
+    </div>
   );
 }
