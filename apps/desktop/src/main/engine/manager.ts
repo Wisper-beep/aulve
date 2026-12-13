@@ -9,7 +9,8 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
+import { delimiter, join, resolve as resolve_, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { AulveError, type AulveErrorInfo, isAulveError } from '@aulve/core';
 import type { EngineHealth, EngineState, LogLine } from '../../shared/api.js';
@@ -206,6 +207,26 @@ export class EngineManager {
       await this.uvSync(uv, cancelled);
       if (cancelled()) return this.state;
 
+      // A Python whose standard library lost files (e.g. a temp-folder cleanup) still starts, but
+      // borrows modules from any other Python it finds and fails later in odd places. Check it;
+      // reinstall Aulve's own copy once if it is broken.
+      const problem = await this.checkPython();
+      if (problem) {
+        this.log('app', `Python is damaged (${problem}); reinstalling it`);
+        this.setState({ phase: 'preparing', detail: 'repairing Python' });
+        await this.removeBrokenPython();
+        await this.uvSync(uv, cancelled);
+        if (cancelled()) return this.state;
+        const still = await this.checkPython();
+        if (still) {
+          throw new AulveError(
+            'E_PYTHON_BROKEN',
+            `The engine's Python is damaged: ${still}`,
+            `Delete ${this.options.envDir} and the Python folder next to it, then restart the engine.`,
+          );
+        }
+      }
+
       this.setState({ phase: 'starting' });
       const health = await this.spawnEngine(cancelled);
       if (cancelled()) return this.state;
@@ -225,6 +246,70 @@ export class EngineManager {
       this.setState(failed);
       return failed;
     }
+  }
+
+  /**
+   * Run the environment's Python in isolated mode and check that its standard library (os, ssl,
+   * encodings) comes from its own base install; null when it is whole, else what is wrong.
+   */
+  checkPython(): Promise<string | null> {
+    const python = venvPython(this.options.envDir);
+    if (!existsSync(python)) return Promise.resolve(`no ${python}`);
+    const script = [
+      'import json, os, sys',
+      'import encodings, ssl',
+      'print(json.dumps({"os": os.__file__, "base": sys.base_prefix}))',
+    ].join('; ');
+    return new Promise((resolve) => {
+      const proc = spawn(python, ['-I', '-c', script], { env: cleanEnv({ PYTHONUTF8: '1' }), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      proc.stdout.on('data', (d: Buffer) => (out += d.toString()));
+      proc.stderr.on('data', (d: Buffer) => (err += d.toString()));
+      const timer = setTimeout(() => proc.kill(), 30_000);
+      proc.on('error', (e) => {
+        clearTimeout(timer);
+        resolve(`cannot run ${python}: ${e.message}`);
+      });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        const lastErr = err.trim().split(/\r?\n/).pop() ?? '';
+        if (code !== 0) return resolve(`exit code ${code}: ${lastErr}`);
+        if (/could not find platform/i.test(err)) return resolve(err.trim().split(/\r?\n/)[0] ?? 'standard library not found');
+        try {
+          const r = JSON.parse(out.trim().split(/\r?\n/).pop() ?? '') as { os: string; base: string };
+          const norm = (p: string) => resolve_(p).toLowerCase();
+          if (!norm(r.os).startsWith(norm(r.base))) return resolve(`os comes from ${r.os}, not from ${r.base}`);
+          resolve(null);
+        } catch {
+          resolve(`unexpected output: ${out.trim().slice(0, 200)}`);
+        }
+      });
+    });
+  }
+
+  /** Remove the environment and, when it is Aulve's own (under pythonInstallDir), its base Python. */
+  private async removeBrokenPython(): Promise<void> {
+    const { envDir, pythonInstallDir } = this.options;
+    if (pythonInstallDir) {
+      try {
+        const cfg = await readFile(join(envDir, 'pyvenv.cfg'), 'utf8');
+        const home = /^home\s*=\s*(.+)$/m.exec(cfg)?.[1]?.trim();
+        // home is the folder with python.exe (Windows) or its bin/ (elsewhere); remove the install it belongs to.
+        if (home) {
+          const install = resolve_(process.platform === 'win32' ? home : join(home, '..'));
+          const root = resolve_(pythonInstallDir);
+          if (install.toLowerCase().startsWith(root.toLowerCase() + sep.toLowerCase())) {
+            this.log('app', `removing ${install}`);
+            await rm(install, { recursive: true, force: true });
+          }
+        }
+      } catch {
+        // no pyvenv.cfg: only the environment goes
+      }
+    }
+    this.log('app', `removing ${envDir}`);
+    await rm(envDir, { recursive: true, force: true });
   }
 
   private uvSync(uv: string, cancelled: () => boolean): Promise<void> {

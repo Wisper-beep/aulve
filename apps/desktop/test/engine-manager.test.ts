@@ -76,6 +76,8 @@ describe.skipIf(!uv)('EngineManager (needs uv)', () => {
       timeline: { kind: 'cfr', fps: [30000, 1001], frameCount: 1200 },
     });
     expect(r.canonical).toBe('34s00f');
+    // A whole Python: its standard library is its own.
+    expect(await manager.checkPython()).toBeNull();
     await expect(manager.request('frame_address.resolve', { address: '1.5m', timeline: { kind: 'cfr', fps: [30, 1], frameCount: 10 } })).rejects.toMatchObject({
       code: 'E_SYNTAX',
     });
@@ -88,6 +90,11 @@ describe.skipIf(!uv)('EngineManager (needs uv)', () => {
     await manager.stop();
     expect(manager.getState().phase).toBe('stopped');
     await expect(manager.request('engine.health')).rejects.toMatchObject({ code: 'E_ENGINE_NOT_READY' });
+  });
+
+  it('says what is wrong when the environment has no Python', async () => {
+    const m = new EngineManager({ engineDir, envDir: join(envRoot, 'nothing here'), uvCandidates: [] });
+    expect(await m.checkPython()).toMatch(/^no /);
   });
 
   it('reports a missing uv with a hint', async () => {
