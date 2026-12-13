@@ -16,7 +16,7 @@ import { ArrowMaximize20Regular, Dismiss16Regular, FilmstripSplit20Regular, Grid
 import { type Timeline as FrameTimeline, createTimeline, formatFrame, frameSeconds, frameShownAt } from '@aulve/core';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalysisTask, AudioResult, MediaPeaks, MediaTimeline, ScanResult, Selection, SyncEvent, SyncResult } from '../../../shared/api';
-import { type ResolvedAnnotation, markColor } from '../annotations';
+import { LINK_COLORS, type ResolvedAnnotation, markColor } from '../annotations';
 import { type MessageKey, type Translate, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 import { ACCENT } from '../theme';
@@ -403,6 +403,49 @@ export function TimelineView({
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
+      }
+    }
+
+    // Links between annotations of this media: an arc over the lane from one to the other, arrow at
+    // the target; a link to another media: a small dot of its colour at the annotation's end.
+    const centre = (item: ResolvedAnnotation) => (x(frameSeconds(tl, item.start)) + x(frameEndSeconds(tl, item.end))) / 2;
+    for (const item of annotations) {
+      if (item.start < 0 || !item.a.links) continue;
+      for (const l of item.a.links) {
+        const color = LINK_COLORS[l.rel];
+        const target = l.to.media === item.a.media ? annotations.find((o) => o.a.id === l.to.id && o.start >= 0) : undefined;
+        if (!target) {
+          if (l.to.media === item.a.media) continue;
+          const ex = x(frameEndSeconds(tl, item.end));
+          if (ex < -4 || ex > width + 4) continue;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(ex + 3, RULER + 4, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        const x0 = centre(item);
+        const x1 = centre(target);
+        if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > width) continue;
+        const y = RULER + 3;
+        const peak = Math.max(2, y - Math.min(RULER - 4, 6 + Math.abs(x1 - x0) / 8));
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash(l.rel === 'see' ? [4, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.quadraticCurveTo((x0 + x1) / 2, peak - (y - peak), x1, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Arrowhead along the curve's end tangent (from the control point to the end).
+        const ang = Math.atan2(y - (peak - (y - peak)), x1 - (x0 + x1) / 2);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x1 - 6 * Math.cos(ang - 0.45), y - 6 * Math.sin(ang - 0.45));
+        ctx.lineTo(x1 - 6 * Math.cos(ang + 0.45), y - 6 * Math.sin(ang + 0.45));
+        ctx.closePath();
+        ctx.fill();
       }
     }
 

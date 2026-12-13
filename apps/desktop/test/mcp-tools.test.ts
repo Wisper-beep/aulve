@@ -105,6 +105,7 @@ describe('MCP tools', () => {
       'aulve_get_interpretation_feedback',
       'aulve_get_selection',
       'aulve_import_media',
+      'aulve_link_annotations',
       'aulve_list_analysis',
       'aulve_list_annotations',
       'aulve_list_briefs',
@@ -172,6 +173,22 @@ describe('MCP tools', () => {
     expect(await callError('aulve_add_annotation', { media: 'm9', kind: 'comment', at: '1s' })).toMatch(/^E_UNKNOWN_MEDIA/);
     const { annotations } = await call<{ annotations: unknown[] }>('aulve_list_annotations', { media: 'm1' });
     expect(annotations).toHaveLength(1);
+  });
+
+  it('links annotations across media; lists links with their targets and back-links', async () => {
+    const ref = await addAnnotation(project!, { media: 'm2', kind: 'region', at: '1s', geometry: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, text: '参考的推镜' }, opts);
+    const mine = await addAnnotation(project!, { media: 'm1', kind: 'range', at: '1s..2s', mark: 'change' }, opts);
+    const { annotation } = await call<{ annotation: Record<string, unknown> }>('aulve_link_annotations', { from: mine.id, to: ref.id, rel: 'like', note: '照这个推' });
+    expect(annotation).toMatchObject({ id: mine.id, links: [{ to: { media: 'm2', id: ref.id }, rel: 'like', note: '照这个推', target: { media: 'm2', at: '01s00f', text: '参考的推镜' } }] });
+    expect(changes).toContain('annotations:m1');
+
+    const { annotations } = await call<{ annotations: Array<{ id: string; linked_from?: unknown[] }> }>('aulve_list_annotations', { media: 'm2' });
+    expect(annotations[0]?.linked_from).toEqual([{ from: expect.objectContaining({ id: mine.id, media: 'm1', at: '01s00f..02s00f' }), rel: 'like', note: '照这个推' }]);
+    expect(await callError('aulve_link_annotations', { from: mine.id, to: 'a-0099', rel: 'see' })).toMatch(/^E_UNKNOWN_ANNOTATION/);
+    expect(await callError('aulve_link_annotations', { from: mine.id, to: mine.id, rel: 'see' })).toMatch(/^E_BAD_LINK/);
+
+    const removed = await call<{ annotation: Record<string, unknown> }>('aulve_link_annotations', { from: mine.id, to: ref.id, rel: 'like', remove: true });
+    expect(removed.annotation.links).toBeUndefined();
   });
 
   it('reads briefs with their annotations, picks the active one and leaves status to the person', async () => {

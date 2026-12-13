@@ -19,9 +19,9 @@ import {
   Square16Regular,
   TextBulletListSquare16Regular,
 } from '@fluentui/react-icons';
-import { type ReactElement, useMemo, useState } from 'react';
+import { type ReactElement, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Annotation, MediaItem } from '../../../shared/api';
-import { MARK_COLORS } from '../annotations';
+import { LINK_COLORS, MARK_COLORS } from '../annotations';
 import { type MessageKey, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 
@@ -40,7 +40,7 @@ const useStyles = makeStyles({
   filters: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXS, padding: `0 ${tokens.spacingHorizontalS} ${tokens.spacingVerticalS}` },
   filterRow: { display: 'flex', gap: tokens.spacingHorizontalXS, minWidth: 0 },
   dropdown: { minWidth: 0, flexGrow: 1, flexBasis: 0, '& button': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 } },
-  list: { flexGrow: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: `0 ${tokens.spacingHorizontalXS} ${tokens.spacingVerticalS}` },
+  list: { position: 'relative', flexGrow: 1, overflowY: 'auto', overflowX: 'hidden', minHeight: 0, padding: `0 ${tokens.spacingHorizontalXS} ${tokens.spacingVerticalS}` },
   group: {
     display: 'flex',
     alignItems: 'center',
@@ -94,6 +94,9 @@ const useStyles = makeStyles({
     cursor: 'pointer',
     ':hover': { backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground2 },
   },
+  index: { display: 'flex', flexWrap: 'wrap', gap: '4px' },
+  tagCount: { marginLeft: '3px', opacity: 0.7 },
+  lines: { position: 'absolute', left: 0, top: 0, width: '22px', pointerEvents: 'none', overflow: 'visible' },
   tagOn: { backgroundColor: tokens.colorBrandBackground2, color: tokens.colorBrandForeground2 },
 });
 
@@ -115,6 +118,10 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
   const [mark, setMark] = useState<MarkFilter>('all');
   const [tag, setTag] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [hover, setHover] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [rows, setRows] = useState<Record<string, number>>({});
+  const [height, setHeight] = useState(0);
 
   const nameOf = (id: string) => {
     const m = media.find((x) => x.ref.id === id);
@@ -139,6 +146,44 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
       .map(([id, list]) => ({ id, list: list.sort((p, q2) => p.at.localeCompare(q2.at, undefined, { numeric: true }) || p.id.localeCompare(q2.id)) }));
   }, [annotations, media, query, mediaFilter, mark, tag]);
   const total = groups.reduce((n, g) => n + g.list.length, 0);
+
+  // Every tag of the project with how many annotations carry it: the tag index.
+  const tagIndex = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of annotations) for (const x of a.tags) counts.set(x, (counts.get(x) ?? 0) + 1);
+    return [...counts.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
+  }, [annotations]);
+
+  // Where each listed row sits (its middle, in the list's content), for the link lines.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const measure = () => {
+      const next: Record<string, number> = {};
+      list.querySelectorAll<HTMLElement>('[data-testid="annview-item"]').forEach((el) => {
+        next[el.dataset.id ?? ''] = el.offsetTop + Math.min(el.offsetHeight / 2, 13);
+      });
+      setRows(next);
+      setHeight(list.scrollHeight);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, [groups, collapsed]);
+
+  /** Links whose both ends are listed: one curve each in the left gutter, nested by length. */
+  const lines = useMemo(() => {
+    const out: Array<{ key: string; from: string; to: string; rel: keyof typeof LINK_COLORS; y1: number; y2: number }> = [];
+    for (const g of groups)
+      for (const a of g.list)
+        for (const l of a.links ?? []) {
+          const y1 = rows[a.id];
+          const y2 = rows[l.to.id];
+          if (y1 !== undefined && y2 !== undefined) out.push({ key: `${a.id}-${l.to.id}-${l.rel}`, from: a.id, to: l.to.id, rel: l.rel, y1, y2 });
+        }
+    return out.sort((x, y) => Math.abs(x.y2 - x.y1) - Math.abs(y.y2 - y.y1));
+  }, [groups, rows]);
 
   const toggle = (id: string) =>
     setCollapsed((c) => {
@@ -184,6 +229,16 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
             ))}
           </Dropdown>
         </div>
+        {!tag && tagIndex.length > 0 && (
+          <div className={styles.index} data-testid="annview-tag-index">
+            {tagIndex.map(([x, n]) => (
+              <button key={x} type="button" className={styles.tag} onClick={() => setTag(x)} data-testid="annview-index-tag">
+                #{x}
+                <span className={styles.tagCount}>{n}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {tag && (
           <div className={styles.tags}>
             <button type="button" className={mergeClasses(styles.tag, styles.tagOn)} onClick={() => setTag(null)} title={t('annview.clearTag')} data-testid="annview-tag-filter">
@@ -192,7 +247,39 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
           </div>
         )}
       </div>
-      <div className={styles.list} data-testid="annview-list">
+      <div className={styles.list} ref={listRef} data-testid="annview-list" data-lines={lines.length}>
+        {lines.length > 0 && (
+          <svg className={styles.lines} height={height} aria-hidden data-testid="annview-lines">
+            <defs>
+              {(Object.keys(LINK_COLORS) as Array<keyof typeof LINK_COLORS>).map((r) => (
+                <marker key={r} id={`annview-arrow-${r}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto">
+                  <path d="M0,0 L8,4 L0,8 z" fill={LINK_COLORS[r]} />
+                </marker>
+              ))}
+            </defs>
+            {lines.map((l, i) => {
+              // Longer links bend further out; the curve leaves and enters the rows' left edge.
+              const bend = Math.max(2, 13 - (i % 4) * 3);
+              const lit = hover === null || hover === l.from || hover === l.to;
+              return (
+                <path
+                  key={l.key}
+                  className={l.rel === 'see' ? undefined : 'aulve-draw'}
+                  pathLength={1}
+                  d={`M18,${l.y1} C${bend},${l.y1} ${bend},${l.y2} 17,${l.y2}`}
+                  fill="none"
+                  stroke={LINK_COLORS[l.rel]}
+                  strokeWidth={lit && hover !== null ? 2.2 : 1.6}
+                  strokeDasharray={l.rel === 'see' ? '0.04 0.03' : undefined}
+                  opacity={lit ? 0.95 : 0.25}
+                  markerEnd={`url(#annview-arrow-${l.rel})`}
+                  data-testid="annview-line"
+                  data-rel={l.rel}
+                />
+              );
+            })}
+          </svg>
+        )}
         {annotations.length === 0 && (
           <div className={shell.empty}>
             <NoteEdit20Regular className={shell.emptyIcon} />
@@ -219,6 +306,8 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
                     tabIndex={0}
                     className={mergeClasses(styles.item, a.id === selectedId && styles.selected, 'aulve-appear')}
                     onClick={() => onOpen(a)}
+                    onMouseEnter={() => setHover(a.id)}
+                    onMouseLeave={() => setHover((h) => (h === a.id ? null : h))}
                     onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen(a))}
                     title={a.text ?? ''}
                     data-testid="annview-item"

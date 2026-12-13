@@ -1209,6 +1209,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     onPatch={(id, patch) => void patchAnnotation(id, patch)}
                     onRetime={retime}
                     onDelete={(id) => void deleteAnnotation(id)}
+                    all={allAnnotations}
+                    onOpenTarget={(target) => {
+                      const a = allAnnotations.find((y) => y.id === target.id);
+                      if (a) openAnnotation(a);
+                    }}
                     onTrack={
                       active.summary?.hasVideo && !framesTask
                         ? (item) => {

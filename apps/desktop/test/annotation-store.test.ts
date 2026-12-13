@@ -112,6 +112,28 @@ describe('annotation store', () => {
     expect(await codeOf(restoreAnnotation(project, removed))).toBe('E_ANNOTATION_EXISTS');
   });
 
+  it('links annotations across media; checks new links; keeps links to a deleted one so undo restores them', async () => {
+    const ref = await addAnnotation(project, { media: 'm2', kind: 'region', at: '0s', geometry: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }, options);
+    const mine = await addAnnotation(project, { media: 'm1', kind: 'comment', at: '1s', links: [{ to: { media: 'm2', id: ref.id }, rel: 'like' }] }, options);
+    expect(mine.links).toEqual([{ to: { media: 'm2', id: ref.id }, rel: 'like' }]);
+
+    // Unknown target, wrong media, itself.
+    expect(await codeOf(addAnnotation(project, { media: 'm1', kind: 'comment', at: '0s', links: [{ to: { media: 'm2', id: 'a-0099' }, rel: 'see' }] }, options))).toBe('E_UNKNOWN_ANNOTATION');
+    expect(await codeOf(updateAnnotation(project, mine.id, { links: [{ to: { media: 'm1', id: ref.id }, rel: 'see' }] }, options))).toBe('E_BAD_LINK');
+    expect(await codeOf(updateAnnotation(project, mine.id, { links: [{ to: { media: 'm1', id: mine.id }, rel: 'see' }] }, options))).toBe('E_BAD_LINK');
+
+    // Two relations to one target; the same one twice is kept once.
+    const both = await updateAnnotation(project, mine.id, { links: [...(mine.links ?? []), { to: { media: 'm2', id: ref.id }, rel: 'same', note: '同一个镜头' }, { to: { media: 'm2', id: ref.id }, rel: 'like' }] }, options);
+    expect(both.links?.map((l) => l.rel)).toEqual(['like', 'same']);
+
+    // The target is deleted: the link stays, a patch that keeps it still works, undo needs nothing more.
+    const removed = await removeAnnotation(project, ref.id);
+    const edited = await updateAnnotation(project, mine.id, { text: '还在', links: both.links }, options);
+    expect(edited.links).toHaveLength(2);
+    await restoreAnnotation(project, removed);
+    expect((await updateAnnotation(project, mine.id, { links: [] }, options)).links).toBeUndefined();
+  });
+
   it('serializes concurrent writes', async () => {
     const results = await Promise.all(Array.from({ length: 12 }, (_, i) => addAnnotation(project, { media: i % 2 ? 'm1' : 'm2', kind: 'comment', at: `${i}f` }, options)));
     expect(new Set(results.map((r) => r.id)).size).toBe(12);

@@ -27,10 +27,36 @@ export const FOCUS_TAGS = ['camera', 'easing', 'color', 'typography', 'particles
 export type FocusTag = (typeof FOCUS_TAGS)[number];
 
 export const AnnotationIdSchema = z.string().regex(/^a-\d{4,}$/, 'annotation ids look like a-0001');
+/**
+ * A tag is a short word without spaces: lowercase letters of any script, digits, "-" and "_", such
+ * as "camera", "easing" or "片头logo". The same tag on annotations of different media groups them.
+ */
 export const TagSchema = z
   .string()
   .max(32)
-  .regex(/^[a-z][a-z0-9-]*$/, 'tags are lowercase slugs such as "camera" or "easing"');
+  .regex(/^[\p{Ll}\p{Lo}\p{N}][\p{Ll}\p{Lo}\p{N}_-]*$/u, 'tags are short lowercase words without spaces, such as "camera", "easing" or "片头logo"');
+
+/** Lowercase a typed tag and turn spaces into "-"; undefined when nothing usable is left. */
+export function normalizeTag(text: string): string | undefined {
+  const t = text.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, '-').slice(0, 32);
+  return TagSchema.safeParse(t).success ? t : undefined;
+}
+
+/**
+ * How one annotation relates to another (docs/01-DESIGN.md section 18, workspace):
+ * same: the same place or shot, e.g. in two cuts of a video; like: make this like that (the other
+ * one is the target look); see: a plain reference. A link is stored on the annotation it starts
+ * from; the other side shows it as a back-link.
+ */
+export const LINK_RELS = ['same', 'like', 'see'] as const;
+export type LinkRel = (typeof LINK_RELS)[number];
+export const AnnotationLinkSchema = z.strictObject({
+  to: z.strictObject({ media: IdSchema, id: AnnotationIdSchema }),
+  rel: z.enum(LINK_RELS),
+  note: z.string().max(2000).optional(),
+});
+export type AnnotationLink = z.infer<typeof AnnotationLinkSchema>;
+const LinksSchema = z.array(AnnotationLinkSchema).max(32);
 
 const unit = z.number().min(0).max(1);
 export const GeometrySchema = z.looseObject({
@@ -86,6 +112,8 @@ export const AnnotationSchema = z
     tags: z.array(TagSchema).max(32).default([]),
     /** References such as `ref:gsap/examples/flip`. */
     refs: z.array(z.string().min(1)).optional(),
+    /** Links to other annotations, of this media or another. */
+    links: LinksSchema.optional(),
     created_by: z.enum(['human', 'agent']),
     created_at: isoTime,
     updated_at: isoTime.optional(),
@@ -120,6 +148,7 @@ export const NewAnnotationSchema = z
     text: z.string().max(20000).optional(),
     tags: z.array(TagSchema).max(32).optional(),
     refs: z.array(z.string().min(1)).optional(),
+    links: LinksSchema.optional(),
     created_by: z.enum(['human', 'agent']).default('human'),
   })
   .superRefine(checkGeometry);
@@ -133,6 +162,8 @@ export const AnnotationPatchSchema = z.strictObject({
   text: z.string().max(20000).optional(),
   tags: z.array(TagSchema).max(32).optional(),
   refs: z.array(z.string().min(1)).optional(),
+  /** The whole list of links; an empty list removes them. */
+  links: LinksSchema.optional(),
 });
 export type AnnotationPatch = z.infer<typeof AnnotationPatchSchema>;
 
@@ -167,9 +198,50 @@ export function applyAnnotationPatch(a: Annotation, patch: AnnotationPatch, now:
   }
   if (patch.tags !== undefined) next.tags = [...new Set(patch.tags)];
   if (patch.refs !== undefined) next.refs = patch.refs;
+  if (patch.links !== undefined) {
+    const links = dedupeLinks(patch.links);
+    if (links.length > 0) next.links = links;
+    else delete next.links;
+  }
   return next;
+}
+
+/** One link per (target, relation); the last note wins. */
+export function dedupeLinks(links: readonly AnnotationLink[]): AnnotationLink[] {
+  const byKey = new Map<string, AnnotationLink>();
+  for (const l of links) byKey.set(`${l.to.id}|${l.rel}`, l);
+  return [...byKey.values()];
 }
 
 export function annotationsJsonSchema(): unknown {
   return z.toJSONSchema(AnnotationsFileSchema, { io: 'input' });
+}
+
+/** A link as seen from its annotation: the target's address and note, or missing when it was deleted. */
+export interface ResolvedLink extends AnnotationLink {
+  target?: Pick<Annotation, 'id' | 'media' | 'kind' | 'at' | 'text' | 'mark'>;
+  missing?: true;
+}
+/** A link from another annotation to this one. */
+export interface BackLink {
+  from: Pick<Annotation, 'id' | 'media' | 'kind' | 'at' | 'text' | 'mark'>;
+  rel: LinkRel;
+  note?: string;
+}
+
+const brief = (a: Annotation) => ({ id: a.id, media: a.media, kind: a.kind, at: a.at, ...(a.text && { text: a.text }), ...(a.mark && { mark: a.mark }) });
+
+/** The annotation's links, each with its target (from `all`), in stored order. */
+export function resolveLinks(a: Annotation, all: readonly Annotation[]): ResolvedLink[] {
+  return (a.links ?? []).map((l) => {
+    const t = all.find((x) => x.id === l.to.id && x.media === l.to.media);
+    return t ? { ...l, target: brief(t) } : { ...l, missing: true as const };
+  });
+}
+
+/** Links from other annotations in `all` to this one. */
+export function backLinks(a: Annotation, all: readonly Annotation[]): BackLink[] {
+  return all.flatMap((x) =>
+    x.id === a.id ? [] : (x.links ?? []).filter((l) => l.to.id === a.id && l.to.media === a.media).map((l) => ({ from: brief(x), rel: l.rel, ...(l.note && { note: l.note }) })),
+  );
 }

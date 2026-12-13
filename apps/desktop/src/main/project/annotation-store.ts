@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   ANNOTATIONS_DIR,
   type Annotation,
+  type AnnotationLink,
   AnnotationPatchSchema,
   AnnotationSchema,
   type AnnotationsFile,
@@ -19,6 +20,7 @@ import {
   annotationNumber,
   annotationsFileName,
   applyAnnotationPatch,
+  dedupeLinks,
   formatAnnotationId,
   newAnnotationsFile,
   resolveAnnotationAt,
@@ -102,6 +104,23 @@ async function findAnnotation(project: OpenProject, id: string): Promise<{ file:
   throw new AulveError('E_UNKNOWN_ANNOTATION', `Unknown annotation "${id}"`, 'List the annotations to see the ids that exist.');
 }
 
+/**
+ * New links must point at an annotation that exists, with its media, and not at the annotation
+ * itself. Links kept from before are not checked again: one whose target was deleted stays (shown
+ * as missing) so that undoing the delete brings the link back too.
+ */
+async function checkLinks(project: OpenProject, selfId: string | undefined, links: readonly AnnotationLink[], kept: readonly AnnotationLink[] = []): Promise<void> {
+  const fresh = links.filter((l) => !kept.some((k) => k.to.id === l.to.id && k.to.media === l.to.media));
+  if (fresh.length === 0) return;
+  const all = await listAnnotations(project);
+  for (const l of fresh) {
+    if (l.to.id === selfId) throw new AulveError('E_BAD_LINK', `Annotation ${selfId} cannot link to itself`, 'Link to another annotation.');
+    const target = all.find((a) => a.id === l.to.id);
+    if (!target) throw new AulveError('E_UNKNOWN_ANNOTATION', `Unknown annotation "${l.to.id}" in a link`, 'List the annotations to see the ids that exist.');
+    if (target.media !== l.to.media) throw new AulveError('E_BAD_LINK', `Annotation ${l.to.id} belongs to ${target.media}, not ${l.to.media}`, `Use {"media": "${target.media}", "id": "${l.to.id}"}.`);
+  }
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -119,6 +138,7 @@ export function addAnnotation(project: OpenProject, input: unknown, options: Sto
     const n = parsed.data;
     requireMedia(project, n.media);
     const span = resolveAnnotationAt(n.at, n.media, await options.timeline(n.media), await options.markers?.(n.media));
+    if (n.links?.length) await checkLinks(project, undefined, n.links);
     const file = await readAnnotationsFile(project.dir, n.media);
     const annotation = AnnotationSchema.parse({
       id: formatAnnotationId((await highestAnnotationNumber(project.dir)) + 1),
@@ -130,6 +150,7 @@ export function addAnnotation(project: OpenProject, input: unknown, options: Sto
       ...(n.text?.trim() ? { text: n.text } : {}),
       tags: [...new Set(n.tags ?? [])],
       ...(n.refs ? { refs: n.refs } : {}),
+      ...(n.links?.length ? { links: dedupeLinks(n.links) } : {}),
       created_by: n.created_by,
       created_at: (options.now ?? nowIso)(),
     });
@@ -146,6 +167,7 @@ export function updateAnnotation(project: OpenProject, id: string, patchInput: u
     const patch = parsed.data;
     const { file, index } = await findAnnotation(project, id);
     const current = file.annotations[index] as Annotation;
+    if (patch.links) await checkLinks(project, current.id, patch.links, current.links);
     if (patch.at !== undefined) {
       patch.at = resolveAnnotationAt(patch.at, current.media, await options.timeline(current.media), await options.markers?.(current.media)).canonical;
     }

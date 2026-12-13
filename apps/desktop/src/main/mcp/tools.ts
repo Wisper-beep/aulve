@@ -15,9 +15,11 @@ import {
   type Brief,
   FOCUS_TAGS,
   INTERP_ELEMENT_KINDS,
+  LINK_RELS,
   type Interpretation,
   type Timeline,
   type TimelineSpec,
+  backLinks,
   briefGuidance,
   createTimeline,
   formatFrame,
@@ -27,13 +29,14 @@ import {
   isAulveError,
   resolveAddress,
   resolveAnnotationAt,
+  resolveLinks,
 } from '@aulve/core';
 import { z } from 'zod';
 import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, SyncEvent, UiState } from '../../shared/api.js';
 import { analysisResourceFile, currentFileOf, listAnalysisResults, refStatus } from '../analysis/catalog.js';
 import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
-import { addAnnotation, listAnnotations } from '../project/annotation-store.js';
+import { addAnnotation, listAnnotations, updateAnnotation } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
 import { type InterpretationStoreOptions, getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
 
@@ -67,6 +70,7 @@ export const SERVER_INSTRUCTIONS = [
   'Start with aulve_get_active_brief (the brief the person is looking at, or the latest one sent) or aulve_get_selection (what is selected in the app right now).',
   'Times are Aulve frame addresses; aulve_project_info explains them and aulve_resolve_address converts one to frames and seconds.',
   'Annotations listed in a brief\'s "keep" must not change.',
+  'Annotations can link to each other, also across media: rel "same" (the same place or shot), "like" (make this one like that one: the target is the look to reach), "see" (a plain reference). Each annotation lists its links with the target address and text, and linked_from for links that point at it; aulve_link_annotations adds or removes one.',
   'Before acting on a brief, write your understanding with aulve_write_interpretation; the person sees it in the app (times on the timeline) and confirms, answers your questions or asks for changes. Read that with aulve_get_interpretation_feedback and act only once they have confirmed.',
   'Long analyses run in the background as tasks that the person also sees in the app: follow one with aulve_task_status (wait_seconds keeps the call open until it finishes). Results are cached, so asking again is cheap.',
   'aulve_scan finds shots, cuts, dissolves, fades, flashes and motion peaks; after it, frame addresses can name them (@cut3, @shot2+10f).',
@@ -193,9 +197,15 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       return { ...a, unresolved: isAulveError(e) ? `${e.code}: ${e.message}` : String(e) };
     }
   };
+  /** withSpan, plus the annotation's links with their targets and the links that point at it. */
+  const withLinks = async (p: OpenProject, a: Annotation, all: readonly Annotation[]) => {
+    const linked_from = backLinks(a, all);
+    return { ...(await withSpan(p, a)), ...(a.links && { links: resolveLinks(a, all) }), ...(linked_from.length > 0 && { linked_from }) };
+  };
   const briefDetail = async (p: OpenProject, brief: Brief) => {
     const ids = new Set([...brief.annotations, ...brief.keep]);
-    const annotations = await Promise.all((await listAnnotations(p)).filter((a) => ids.has(a.id)).map((a) => withSpan(p, a)));
+    const all = await listAnnotations(p);
+    const annotations = await Promise.all(all.filter((a) => ids.has(a.id)).map((a) => withLinks(p, a, all)));
     const guidance = briefGuidance(brief, { language: b.language(), projectDir: p.dir, briefPath: briefRelativePath(brief.id) });
     let interpretation: unknown = null;
     try {
@@ -372,8 +382,9 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       run(async () => {
         const p = requireProject();
         if (media) requireMedia(p, media);
-        const list = await listAnnotations(p, media);
-        return { annotations: await Promise.all(list.map((a) => withSpan(p, a))) };
+        const all = await listAnnotations(p);
+        const list = media ? all.filter((a) => a.media === media) : all;
+        return { annotations: await Promise.all(list.map((a) => withLinks(p, a, all))) };
       }),
   );
 
@@ -402,6 +413,11 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
             points: z.array(z.tuple([z.number(), z.number()])).optional(),
           })
           .optional(),
+        links: z
+          .array(z.object({ to: z.object({ media: z.string(), id: z.string() }), rel: z.enum(LINK_RELS), note: z.string().max(2000).optional() }))
+          .max(32)
+          .optional()
+          .describe('Links to other annotations: rel same / like / see (see aulve_link_annotations)'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -411,7 +427,41 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
         const media = requireMedia(p, input.media);
         const created = await addAnnotation(p, { ...input, media, created_by: 'agent' }, storeOptions(p));
         b.changed.annotations(media);
-        return { annotation: await withSpan(p, created) };
+        return { annotation: await withLinks(p, created, await listAnnotations(p)) };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_link_annotations',
+    {
+      title: 'Link two annotations',
+      description: [
+        'Add (or with remove: true, remove) a link from one annotation to another, of the same media or another.',
+        'rel: same = the same place or shot (e.g. in an original and its replica); like = make "from" like "to" (the target is the look to reach); see = a plain reference.',
+        'The person sees the link as a line between the two in the app. One link per pair and relation; adding it again replaces its note.',
+      ].join(' '),
+      inputSchema: {
+        from: z.string().describe('Annotation id the link starts from, e.g. a-0002'),
+        to: z.string().describe('Annotation id it points at'),
+        rel: z.enum(LINK_RELS),
+        note: z.string().max(2000).optional(),
+        remove: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ from, to, rel, note, remove }) =>
+      run(async () => {
+        const p = requireProject();
+        const all = await listAnnotations(p);
+        const source = all.find((a) => a.id === from);
+        if (!source) throw new AulveError('E_UNKNOWN_ANNOTATION', `Unknown annotation "${from}"`, 'aulve_list_annotations lists the ids that exist.');
+        const target = all.find((a) => a.id === to);
+        if (!remove && !target) throw new AulveError('E_UNKNOWN_ANNOTATION', `Unknown annotation "${to}"`, 'aulve_list_annotations lists the ids that exist.');
+        const kept = (source.links ?? []).filter((l) => !(l.to.id === to && l.rel === rel));
+        const links = remove || !target ? kept : [...kept, { to: { media: target.media, id: to }, rel, ...(note?.trim() && { note: note.trim() }) }];
+        const updated = await updateAnnotation(p, from, { links }, storeOptions(p));
+        b.changed.annotations(source.media);
+        return { annotation: await withLinks(p, updated, await listAnnotations(p)) };
       }),
   );
 

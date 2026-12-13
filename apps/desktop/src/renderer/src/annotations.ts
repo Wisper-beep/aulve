@@ -1,4 +1,4 @@
-import { type Annotation, type AnnotationKind, type AnnotationMark, type Timeline, annotationNumber, formatFrame, isAulveError, resolveAnnotationAt } from '@aulve/core';
+import { type Annotation, type AnnotationKind, type AnnotationMark, type LinkRel, type Timeline, annotationNumber, formatFrame, isAulveError, resolveAnnotationAt } from '@aulve/core';
 import type { MessageKey } from './i18n';
 
 /** Drawing tools of the preview; `select` selects, moves and resizes. */
@@ -40,6 +40,8 @@ export function addressForNow(timeline: Timeline, frame: number, selection: { st
 
 /** Mark colours, readable on video and on both themes. Shapes also get a dark outline. */
 export const MARK_COLORS: Record<AnnotationMark | 'none', string> = { none: '#b48cff', keep: '#3fb950', change: '#ff9f43' };
+/** Line colours of links between annotations: same place (cyan), make it like (pink), see also (grey, dashed). */
+export const LINK_COLORS: Record<LinkRel, string> = { same: '#4fc3f7', like: '#f472b6', see: '#9aa0a6' };
 
 export function markColor(a: Annotation): string {
   return MARK_COLORS[a.mark ?? 'none'];

@@ -9,7 +9,9 @@ import {
   annotationsJsonSchema,
   applyAnnotationPatch,
   formatAnnotationId,
+  dedupeLinks,
   isAulveError,
+  normalizeTag,
   resolveAnnotationAt,
 } from '../src/index.js';
 
@@ -17,6 +19,25 @@ const base = { id: 'a-0001', media: 'm1', at: '00s10f', created_by: 'human', cre
 const cfr30 = { kind: 'cfr', fps: [30, 1], frameCount: 300 } as const;
 
 describe('annotation schema', () => {
+  it('normalizes typed tags and checks links', () => {
+    expect(normalizeTag('#片头Logo')).toBe('片头logo');
+    expect(normalizeTag('  Slow Zoom ')).toBe('slow-zoom');
+    expect(normalizeTag('#')).toBeUndefined();
+    expect(normalizeTag('a/b')).toBeUndefined();
+
+    const link = { to: { media: 'm2', id: 'a-0003' }, rel: 'like', note: '照这个做' } as const;
+    expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', links: [link] }).success).toBe(true);
+    expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', links: [{ ...link, rel: 'copy' }] }).success).toBe(false);
+    expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', links: [{ ...link, to: { media: 'm2', id: 'x' } }] }).success).toBe(false);
+    expect(NewAnnotationSchema.safeParse({ media: 'm1', kind: 'comment', at: '00s10f', links: [link] }).success).toBe(true);
+
+    // One link per target and relation; an empty list removes them.
+    expect(dedupeLinks([link, { ...link, note: 'later' }, { ...link, rel: 'same' }])).toEqual([{ ...link, note: 'later' }, { ...link, rel: 'same' }]);
+    const a = AnnotationSchema.parse({ ...base, kind: 'comment', links: [link] });
+    expect(applyAnnotationPatch(a, { links: [] }, '2026-12-13T00:00:00Z').links).toBeUndefined();
+    expect(AnnotationPatchSchema.safeParse({ links: [link] }).success).toBe(true);
+  });
+
   it('accepts each drawable kind with the geometry it needs', () => {
     expect(AnnotationSchema.parse({ ...base, kind: 'region', geometry: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 } }).tags).toEqual([]);
     expect(AnnotationSchema.safeParse({ ...base, kind: 'point', geometry: { x: 1, y: 0 } }).success).toBe(true);
@@ -43,6 +64,8 @@ describe('annotation schema', () => {
     expect(AnnotationSchema.safeParse({ ...base, id: 'a-1', kind: 'comment' }).success).toBe(false);
     expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', tags: ['Camera'] }).success).toBe(false);
     expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', tags: ['my-tag2'] }).success).toBe(true);
+    expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', tags: ['片头logo', 'logo_2'] }).success).toBe(true);
+    expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', tags: ['two words'] }).success).toBe(false);
     expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', mark: 'maybe' }).success).toBe(false);
     expect(AnnotationSchema.safeParse({ ...base, kind: 'comment', created_at: 'yesterday' }).success).toBe(false);
   });

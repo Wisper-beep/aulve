@@ -99,6 +99,18 @@ code,
   }
 }
 
+/* A line that draws itself from its start to its end once (paths with pathLength="1"). */
+.aulve-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: aulve-draw 420ms var(--aulve-ease) 1 backwards;
+}
+@keyframes aulve-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
 /* The same on a shape over the frame (SVG has no box-shadow): the outline grows from its centre and fades. */
 .aulve-ping-svg {
   transform-box: fill-box;

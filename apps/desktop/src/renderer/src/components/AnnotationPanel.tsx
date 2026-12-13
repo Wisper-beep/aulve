@@ -2,13 +2,14 @@
  * Inspector section for annotations: the list for the active media and an
  * editor for the selected one (note, focus tags, keep/change, time).
  */
-import { Badge, Button, Caption1, Subtitle2, Textarea, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { ArrowSync16Regular, ArrowTrendingLines20Regular, CommentAdd16Regular, Delete16Regular, TextBulletListSquareEdit20Regular, Warning16Regular } from '@fluentui/react-icons';
-import { type AnnotationMark, type AnnotationPatch, FOCUS_TAGS } from '@aulve/core';
+import { Badge, Button, Caption1, Input, Subtitle2, Textarea, ToggleButton, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { ArrowSync16Regular, ArrowTrendingLines20Regular, CommentAdd16Regular, Delete16Regular, Dismiss12Regular, TextBulletListSquareEdit20Regular, Warning16Regular } from '@fluentui/react-icons';
+import { type Annotation, type AnnotationMark, type AnnotationPatch, FOCUS_TAGS, normalizeTag } from '@aulve/core';
 import { useEffect, useRef, useState } from 'react';
 import { MARK_COLORS, type ResolvedAnnotation, kindKey, markColor, shortId } from '../annotations';
 import { type MessageKey, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import { AnnotationLinks } from './AnnotationLinks';
 
 const useStyles = makeStyles({
   header: { display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalXS },
@@ -49,6 +50,8 @@ const useStyles = makeStyles({
   detail: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalS, paddingTop: tokens.spacingVerticalS, minWidth: 0 },
   label: { color: tokens.colorNeutralForeground3 },
   chips: { display: 'flex', flexWrap: 'wrap', gap: tokens.spacingHorizontalXS },
+  tagInput: { width: '110px' },
+  customTag: { display: 'inline-flex', alignItems: 'center', gap: '2px' },
   warn: { display: 'flex', gap: tokens.spacingHorizontalXS, alignItems: 'center', color: tokens.colorPaletteYellowForeground1 },
 });
 
@@ -68,9 +71,12 @@ export interface AnnotationPanelProps {
   onDelete: (id: string) => void;
   /** Track a region annotation (its box, from its frame) and fit easings; offered for regions. */
   onTrack?: (item: ResolvedAnnotation) => void;
+  /** Annotations of every media, for links. */
+  all: readonly Annotation[];
+  onOpenTarget: (target: { media: string; id: string }) => void;
 }
 
-export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteFocused, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete, onTrack }: AnnotationPanelProps) {
+export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteFocused, hasSelection, onSelect, onAddRange, onAddComment, onPatch, onRetime, onDelete, onTrack, all, onOpenTarget }: AnnotationPanelProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -118,7 +124,7 @@ export function AnnotationPanel({ mediaId, items, selectedId, noteFocus, onNoteF
           ))}
         </div>
       )}
-      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} noteFocus={noteFocus} onNoteFocused={onNoteFocused} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} onTrack={onTrack} />}
+      {selected && <AnnotationEditor key={selected.a.id} mediaId={mediaId} item={selected} noteFocus={noteFocus} onNoteFocused={onNoteFocused} onPatch={onPatch} onRetime={onRetime} onDelete={onDelete} onTrack={onTrack} all={all} onOpenTarget={onOpenTarget} />}
     </section>
   );
 }
@@ -132,6 +138,8 @@ function AnnotationEditor({
   onRetime,
   onDelete,
   onTrack,
+  all,
+  onOpenTarget,
 }: {
   mediaId: string;
   item: ResolvedAnnotation;
@@ -141,8 +149,11 @@ function AnnotationEditor({
   onRetime: (id: string) => void;
   onDelete: (id: string) => void;
   onTrack?: (item: ResolvedAnnotation) => void;
+  all: readonly Annotation[];
+  onOpenTarget: (target: { media: string; id: string }) => void;
 }) {
   const styles = useStyles();
+  const [tagText, setTagText] = useState('');
   const { t } = useI18n();
   const a = item.a;
   const [text, setText] = useState(a.text ?? '');
@@ -257,11 +268,35 @@ function AnnotationEditor({
           </ToggleButton>
         ))}
         {custom.map((tag) => (
-          <Badge key={tag} appearance="outline">
-            {tag}
+          <Badge key={tag} appearance="outline" className={styles.customTag} data-testid="custom-tag">
+            #{tag}
+            <Button
+              size="small"
+              appearance="transparent"
+              icon={<Dismiss12Regular />}
+              aria-label={t('ann.removeTag', { tag })}
+              style={{ minWidth: 0, padding: 0, height: '14px' }}
+              onClick={() => onPatch(a.id, { tags: a.tags.filter((x) => x !== tag) })}
+            />
           </Badge>
         ))}
+        <Input
+          size="small"
+          className={styles.tagInput}
+          placeholder={`+ ${t('ann.addTag')}`}
+          value={tagText}
+          onChange={(_e, d) => setTagText(d.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            const tag = normalizeTag(tagText);
+            if (tag && !a.tags.includes(tag)) onPatch(a.id, { tags: [...a.tags, tag] });
+            if (tag) setTagText('');
+          }}
+          data-testid="tag-input"
+        />
       </div>
+      <AnnotationLinks a={a} all={all.some((x) => x.id === a.id) ? all : [...all, a]} onChange={(links) => onPatch(a.id, { links })} onOpen={onOpenTarget} />
     </div>
   );
 }

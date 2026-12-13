@@ -125,6 +125,46 @@ describe.skipIf(!canRunE2e)('workspace e2e (needs uv and a build)', () => {
     await page.getByTestId('nav-media').click();
   });
 
+  it('links annotations across media: the link form, a line in the view, a jump through it, the back-link; tags in Chinese', async () => {
+    const items = page.getByTestId('annview-item');
+    await page.getByTestId('nav-annotations').click();
+    await items.filter({ hasText: '这里推近' }).click();
+    await waitFor('editor', () => page.getByTestId('ann-editor').getAttribute('data-id'), (id) => id === 'a-0002');
+
+    // Link a-0002 (m1) to a-0003 (m2): "make it like".
+    await page.getByTestId('link-add').click();
+    await page.getByTestId('link-rel-like').click();
+    await page.getByTestId('link-target').fill('参考');
+    await waitFor('one match', () => page.getByTestId('link-option').count(), (n) => n === 1);
+    await page.getByTestId('link-option').click();
+    await page.getByTestId('link-note').fill('照这个推');
+    await page.getByTestId('link-confirm').click();
+    await waitFor('link row', () => page.getByTestId('link-row').getAttribute('data-to'), (v) => v === 'a-0003');
+    await waitFor('a line in the view', () => page.getByTestId('annview-list').getAttribute('data-lines'), (n) => n === '1');
+    expect(await page.getByTestId('annview-line').getAttribute('data-rel')).toBe('like');
+
+    // A tag typed with a # and capitals: stored lowercase, listed in the tag index.
+    await page.getByTestId('tag-input').fill('#片头Logo');
+    await page.getByTestId('tag-input').press('Enter');
+    await waitFor('custom tag', () => page.getByTestId('custom-tag').allTextContents(), (v) => v.join().includes('#片头logo'));
+    await waitFor('tag index', () => page.getByTestId('annview-index-tag').allTextContents(), (v) => v.some((x) => x.startsWith('#片头logo')));
+
+    // A same-media link drawn on the timeline, set through the app's API.
+    const r = await session.api((api) => api.annotations.update('a-0001', { links: [{ to: { media: 'm1', id: 'a-0002' }, rel: 'same' }] }));
+    if (!(r as { ok: boolean }).ok) throw new Error(`link failed: ${JSON.stringify(r)}`);
+    await waitFor('two lines', () => page.getByTestId('annview-list').getAttribute('data-lines'), (n) => n === '2');
+    await page.getByTestId('annview-item').filter({ hasText: '这里推近' }).hover();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: shot('workspace-links') });
+
+    // Through the link to m2: its editor shows where the link comes from.
+    await page.getByTestId('link-row').click();
+    await waitFor('m2 on screen', () => page.locator('[data-testid="preview"]').getAttribute('data-media'), (m) => m === 'm2');
+    await h.expectFrame(20);
+    await waitFor('back-link', () => page.getByTestId('backlink-row').getAttribute('data-from'), (v) => v === 'a-0002');
+    await page.getByTestId('nav-media').click();
+  });
+
   it('one top bar: logo and menus, no app name; "Reduce motion" in the View menu marks the page and is kept', async () => {
     const bar = page.getByTestId('title-bar');
     expect(await bar.locator('text=Aulve').count()).toBe(0);
