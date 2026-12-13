@@ -18,6 +18,7 @@
     "package": "npm run package -w @aulve/desktop",
     "package:dir": "npm run package:dir -w @aulve/desktop",
     "smoke": "npm run smoke -w @aulve/desktop",
+    "screenshots": "npm run screenshots -w @aulve/desktop",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:engine": "uv run --project engine pytest",

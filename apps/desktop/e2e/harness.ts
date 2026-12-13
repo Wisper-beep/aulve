@@ -19,6 +19,8 @@ const mainJs = join(appDir, 'out', 'main', 'index.js');
 const engineDir = resolve(appDir, '..', '..', 'engine');
 export const outDir = resolve(process.env.AULVE_E2E_OUT ?? join(appDir, '..', '..', 'e2e-output'));
 const uv = locateUv([process.env.AULVE_UV ?? '']);
+/** For scripts that run engine tools (the screenshot script converts its pictures with them). */
+export const engine = { uv, dir: engineDir };
 
 /** False when the app is not built or uv is missing: the suites are skipped. */
 export const canRunE2e = Boolean(uv) && existsSync(mainJs);
@@ -97,10 +99,12 @@ export async function startSession(projectName: string, clipNames: string[], ana
   if (engine.phase !== 'ready') throw new Error(`engine failed: ${JSON.stringify(engine.error)}`);
   log(`engine ready in ${engine.startupMs} ms`);
 
-  const report = await api((a, paths) => a.media.importFiles(paths as string[], 'link'), clipNames.map((n) => join(clips, n)));
-  if (!report.ok || report.value.added.length !== clipNames.length) throw new Error(`import failed: ${JSON.stringify(report)}`);
-  log('media imported');
-  await waitFor('media list', () => page.locator('[data-testid^="media-item-"]').count(), (n) => n === clipNames.length);
+  if (clipNames.length > 0) {
+    const report = await api((a, paths) => a.media.importFiles(paths as string[], 'link'), clipNames.map((n) => join(clips, n)));
+    if (!report.ok || report.value.added.length !== clipNames.length) throw new Error(`import failed: ${JSON.stringify(report)}`);
+    log('media imported');
+    await waitFor('media list', () => page.locator('[data-testid^="media-item-"]').count(), (n) => n === clipNames.length);
+  }
 
   return {
     app,

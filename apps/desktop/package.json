@@ -18,6 +18,7 @@
     "package:dir": "npm run build && electron-builder --config electron-builder.yml --dir",
     "smoke": "electron . --smoke",
     "e2e": "vitest run --config vitest.e2e.config.ts",
+    "screenshots": "vitest run --config vitest.e2e.config.ts e2e/screenshots.e2e.test.ts",
     "acceptance:claude": "vitest run --config vitest.acceptance.config.ts"
   },
   "devDependencies": {

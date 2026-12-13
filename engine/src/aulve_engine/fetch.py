@@ -84,7 +84,7 @@ def map_error(message: str) -> AulveError:
         )
     # Douyin: the video is public, yet yt-dlp's request for its details is blocked. yt-dlp words this
     # as "fresh cookies needed", but cookies alone do not help: the site wants a request signature
-    # its own web page computes (see docs/03-TODO-DOUYIN.md). Saying "needs an account" would be wrong.
+    # its own web page computes. Saying "needs an account" would be wrong.
     if has("fresh cookies", "not necessarily logged in"):
         return AulveError(
             "E_FETCH_BLOCKED",

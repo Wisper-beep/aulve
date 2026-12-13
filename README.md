@@ -1,52 +1,165 @@
-<p align="center"><img src="assets/brand/aulve-icon-256.png" width="128" height="128" alt="Aulve logo"></p>
+<p align="center"><img src="assets/brand/aulve-icon-256.png" width="112" height="112" alt="Aulve logo"></p>
 
-# Aulve
+<h1 align="center">Aulve</h1>
 
-[中文说明](README.zh-CN.md)
+<p align="center">Point at what you mean in a video. An AI agent gets it as a structured brief, and shows you what it understood before it acts.</p>
 
-Aulve is a desktop workbench for making videos with AI agents. You point at what you mean: select a range on the timeline, circle something on a frame, tag what you care about (camera, easing, color, timing...), pick between versions. Aulve turns that into a structured **brief** an agent can act on over [MCP](https://modelcontextprotocol.io). Before the agent acts, its **interpretation** is drawn back on the video so you can confirm or correct it.
+<p align="center"><a href="README.zh-CN.md">中文说明</a> · <a href="docs/01-DESIGN.md">Design (Chinese)</a> · <a href="LICENSE">Apache-2.0</a></p>
 
-It is useful without AI (timeline, analysis, templates, rendering) and stronger with an AI harness such as Claude Code.
+![The Aulve workspace: a region drawn on a frame, the timeline with cuts, motion, audio and sync lanes](docs/images/workspace.en.webp)
 
-> **Status: early development (M1 in progress).** The app creates and opens projects, boots its Python analysis engine, imports video, previews it frame by frame and shows a timeline with waveform and frame-snapped selection. Annotation, briefs, the MCP server, analysis and templates are next. Nothing here is ready for real use yet.
+Aulve is a desktop workbench for making and revising videos with AI agents. Instead of describing a change in words ("the zoom around 0:24 is a bit fast"), you select the range on the timeline, draw on the frame, tag what you care about and say *keep* or *change*. Aulve turns that into a **brief** that an agent reads over [MCP](https://modelcontextprotocol.io). The agent writes back its **interpretation**, which Aulve draws on the same timeline and frames, so you can confirm or correct it before any work is done.
 
-## Design
+It is useful without AI as well: the frame-accurate player, the annotations and the analysis tools (cuts, motion, beats, sync, contact sheets, comparison, tracking) work on their own.
 
-- [docs/01-DESIGN.md](docs/01-DESIGN.md): design (Chinese)
-- [docs/02-REFERENCES.md](docs/02-REFERENCES.md): borrowed ideas, libraries and licenses (Chinese)
+> **Status: early development.** What is described here works, and the test suites pass on Windows, macOS and Linux in CI, but day-to-day use so far has been on Windows 11. There are no installers or releases yet: build it from source (below). Templates and rendering (milestone M3) are not done yet. File formats may still change while the version is 0.0.x.
 
-Principles: local-first and offline by default; a project is a plain folder of files (git-friendly) that people and agents edit together; analysis is deterministic; recommended workflows are suggestions, not gates.
+## How it works
 
-## Repository layout
+1. **Point.** Select a range (drag, or click and then Shift+click), draw a region, point, arrow or stroke on the frame, mark it *keep* or *change*, tag it (camera, easing, color, timing...) and write a note. Annotations on different videos can be linked: "same shot", "make it like this", "see also".
+2. **Brief.** <kbd>Ctrl</kbd>+<kbd>Enter</kbd> opens a brief with the selection and the annotations in it; add the goal and what you want, and pick the analysis results to include. *Send* writes it (`briefs/b-0001.brief.json`) and copies a short hand-off text for the agent.
+3. **The agent reads it** over MCP (or straight from the project folder) and writes back what it understood: a summary, concrete elements tied to frames ("push in from 1.0x to 1.15x over 24s00f..26s12f, ease out"), its assumptions, its questions and its plan.
+4. **You review the interpretation** on the timeline and the frames, answer its questions, and then **confirm** or **ask for changes**. Every revision is kept.
+5. The agent does the work, and you **mark the brief done** (only you can).
 
-| Path | What |
+![A brief with the agent's interpretation: a summary, elements tied to frames, assumptions, questions and a plan](docs/images/brief.en.webp)
+
+## Features
+
+- **Frame-accurate preview and timeline.** Every frame has one address (`24s06f` is frame 6 of second 24), also in 29.97 fps and variable frame rate video. Waveform, zoom, snapping to cuts and beats.
+- **Annotations**: regions, points, arrows, strokes, ranges and notes, with *keep* or *change*, focus tags and your own tags (in any language). One list for all videos, with search and filters; a click jumps to the frame and selects the annotation for editing. Links between annotations are drawn as lines.
+- **Analysis**, by a Python engine that runs locally and caches results by content:
+  - shots, hard cuts, dissolves, fades and flashes, motion;
+  - audio onsets, tempo, beats, bars, loudness (EBU R128);
+  - a sync report: picture events against sounds and beats;
+  - contact sheets, onion skins and change maps, sized for an agent's vision;
+  - comparing an original with a replica (SSIM, changed regions);
+  - tracking a region and fitting easings or springs;
+  - an edit style summary (shot lengths, transitions, cuts on the beat).
+- **Workspace**: the project's file tree; tabs for videos, briefs and results; a split view to put a reference beside your work, with lines between linked annotations of the two.
+- **Import** from files, or from a link (YouTube, Bilibili and the other sites yt-dlp supports; paste a whole share text and the link is found).
+- **Local-first.** Videos never leave your machine and there is no telemetry. The network is used only to set up the analysis engine once and for link downloads. Logs stay on your machine; a diagnostics package is exported only when you ask, after you have reviewed what is in it.
+
+![Split view: the work beside a reference, a "make it like" link drawn from one timeline to the other](docs/images/split.en.webp)
+
+## Getting started
+
+You need [Node.js](https://nodejs.org) 22.12 or newer (24 recommended) and [uv](https://docs.astral.sh/uv/). Python is installed by uv.
+
+```sh
+git clone https://github.com/Wisper-beep/aulve.git
+cd aulve
+npm ci
+npm run dev                          # run from source in development mode
+```
+
+To build the app (an unpacked folder; there is no installer yet):
+
+```sh
+npm run fetch-uv -w @aulve/desktop   # the uv binary bundled with the app
+npm run package:dir                  # apps/desktop/release/<platform>-unpacked/
+```
+
+On first start Aulve sets up its analysis engine: uv creates a private Python 3.12 environment in the app's user data folder and installs the engine's packages. This needs a network connection once; the status bar shows "Engine ready" when it is done. On a slow connection you can set a Python or PyPI mirror (`engine.pythonInstallMirror`, `engine.defaultIndex` in the settings file).
+
+### First steps
+
+1. On the welcome page, **New project**, and choose a folder: an empty one, or one that already holds your videos (Aulve only adds its own files and leaves yours alone).
+2. **Import** videos: drag them in, use *Import* in the media panel, or *Download from a link*.
+3. Watch and mark up. Keys: <kbd>Space</kbd> play · <kbd>←</kbd> <kbd>→</kbd> one frame · <kbd>I</kbd> <kbd>O</kbd> in and out · click, then <kbd>Shift</kbd>+click, to select a range · <kbd>R</kbd> region, <kbd>P</kbd> point, <kbd>A</kbd> arrow, <kbd>D</kbd> stroke, <kbd>V</kbd> select · <kbd>M</kbd> annotate the selection, <kbd>C</kbd> a note on this frame · <kbd>[</kbd> <kbd>]</kbd> previous or next beat, <kbd>↑</kbd> <kbd>↓</kbd> previous or next shot · <kbd>Ctrl</kbd>+<kbd>\\</kbd> split view · <kbd>Ctrl</kbd>+<kbd>W</kbd> close the tab.
+4. Optional: *Scan cuts*, *Analyze audio* and *Check sync* on the timeline's header; the contact sheet button shows what an agent would see.
+5. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to write the brief and send it to your agent (next section).
+
+![A contact sheet of the selected range, picked by motion, open in a tab](docs/images/contact-sheet.en.webp)
+
+## Connecting an AI agent (MCP)
+
+While a project is open, Aulve runs an MCP server on your machine at `http://127.0.0.1:47821/mcp` (Streamable HTTP; the port can be changed). It listens on 127.0.0.1 only, and every request needs the token Aulve generated for you.
+
+**Claude Code**, once:
+
+1. In Aulve's status bar click **MCP 127.0.0.1:…**, then **Copy Claude Code command**.
+2. Run it in a terminal. It looks like this, with your own token:
+
+   ```sh
+   claude mcp add --transport http --scope user aulve http://127.0.0.1:47821/mcp --header "Authorization: Bearer <token>"
+   ```
+
+**Other MCP clients** that support HTTP servers: **Copy JSON settings** and put it in the client's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "aulve": {
+      "type": "http",
+      "url": "http://127.0.0.1:47821/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+The token works like a password to your open project: do not paste it into issues, chats or shared files.
+
+**Working with the agent.** Send a brief from Aulve, then paste the hand-off text it copied into your agent's chat. The agent reads the brief (`aulve_get_active_brief`), looks at the frames and analysis it needs, and writes its interpretation (`aulve_write_interpretation`). You review it in Aulve; the agent reads your answer with `aulve_get_interpretation_feedback`.
+
+The server has 24 tools:
+
+| Group | Tools |
 |---|---|
-| `apps/desktop` | Electron app (electron-vite, React, Fluent UI v9) |
-| `packages/core` | Shared TypeScript: schemas (zod) and frame addresses; no Node or Electron imports |
-| `engine` | Python analysis engine (uv project), JSON-RPC 2.0 over stdio |
-| `spec/frame-address` | Conformance cases shared by the TypeScript and Python frame address parsers |
+| Project and media | `aulve_project_info`, `aulve_list_media`, `aulve_import_media`, `aulve_probe`, `aulve_resolve_address`, `aulve_get_selection` |
+| Briefs | `aulve_list_briefs`, `aulve_get_active_brief`, `aulve_get_brief`, `aulve_write_interpretation`, `aulve_get_interpretation_feedback` |
+| Annotations | `aulve_list_annotations`, `aulve_add_annotation`, `aulve_link_annotations` |
+| Analysis | `aulve_scan`, `aulve_audio`, `aulve_sync_report`, `aulve_frames`, `aulve_compare`, `aulve_track`, `aulve_edit_style`, `aulve_list_analysis`, `aulve_task_status`, `aulve_cancel_task` |
+
+**Without MCP.** A project is a plain folder. An agent that can only read and write files reads `briefs/*.brief.json` and writes `interpretations/<id>.interp.json`; Aulve checks the file and shows it the same way. Only you confirm an interpretation or mark a brief done, in Aulve.
+
+## A project folder
+
+```
+my-project/
+  aulve.json          the project and its media
+  media/              imported videos (or references to where they are)
+  annotations/        one file per video
+  briefs/             b-0001.brief.json, ...
+  interpretations/    the agent's interpretations, with their revisions
+  analysis/           analysis results, by content fingerprint
+  refs/ templates/ renders/   for templates and rendering (M3)
+  .aulve/             Aulve's own state, including the activity history
+```
+
+Everything is JSON and works well with git. If you share a project folder, its activity history (what you and the agent did, in `.aulve/`) goes with it; you can turn it off or clear it in the Help menu.
 
 ## Development
 
-Requirements: Node.js 22.12+ (24 recommended), [uv](https://docs.astral.sh/uv/). Python is installed by uv.
-
 ```sh
-npm ci
-npm run dev                          # start the app in development mode
-npm run typecheck && npm test        # TypeScript checks and tests
-npm run test:engine                  # Python tests
-npm run lint:engine                  # ruff
-npm run fetch-uv -w @aulve/desktop   # download the uv binary bundled with the app
-npm run package:dir                  # unpacked build in apps/desktop/release
-npm run smoke                        # after a build: end-to-end smoke test, writes smoke-output/
+npm run typecheck && npm test         # TypeScript checks and unit tests
+npm run test:engine                   # Python tests (and npm run lint:engine)
+npm run package:dir && npm run smoke  # build, then an end-to-end smoke test
+npm run e2e -w @aulve/desktop         # end-to-end tests (Playwright, after a build)
+npm run accuracy                      # analysis accuracy on synthetic clips
+npm run accuracy:real                 # ... on CC BY clips downloaded from Wikimedia Commons
+npm run screenshots                   # the pictures in this README (after accuracy:real)
 ```
 
-On first start the app runs `uv sync` to create a private Python environment in the user data folder (uv downloads Python 3.12 if needed).
+| Path | What |
+|---|---|
+| `apps/desktop` | Electron app (electron-vite, React, Fluent UI v9) and the MCP server |
+| `packages/core` | Shared TypeScript: schemas (zod) and frame addresses |
+| `engine` | Python analysis engine (uv project), JSON-RPC over stdio |
+| `spec/frame-address` | Conformance cases shared by the TypeScript and Python address parsers |
+| `docs` | Design, decisions and references (in Chinese) |
 
-## Frame addresses
+The design is in [docs/01-DESIGN.md](docs/01-DESIGN.md); borrowed ideas, libraries and their licenses are in [docs/02-REFERENCES.md](docs/02-REFERENCES.md). Default dependencies have permissive licenses.
 
-Every frame has one canonical address, used in the UI, in JSON and in file names: `08s10f` is frame 10 counted from the first frame of second 8. Also accepted: `#250`, `8.33s`, `500ms`, `-1f`, `@cut3+2f`, `2s..<4s:2f`, `m1@08s10f`. Seconds are real time from decoded timestamps, so non-integer (30000/1001) and variable frame rates work. See section 6.1 of the design document.
+### Frame addresses
 
-## License
+`08s10f` is frame 10 counted from the first frame of second 8. Also accepted: `#250`, `8.33s`, `500ms`, `-1f`, `@cut3+2f`, `2s..<4s:2f`, `m1@08s10f`. Seconds are real time from decoded timestamps, so non-integer (30000/1001) and variable frame rates work. See section 6.1 of the design document.
 
-[Apache-2.0](LICENSE). Rendering will use [Remotion](https://www.remotion.dev/) as the first backend; Remotion has its own license, which requires a paid license for some companies. The render backend is replaceable.
+## License and credits
+
+Aulve is licensed under [Apache-2.0](LICENSE).
+
+The screenshots show [Sintel](https://durian.blender.org) and [Tears of Steel](https://mango.blender.org), © Blender Foundation, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The music in the engine's tests is CC0; its sources are listed in `engine/tests/data/real-music/music.json`.
+
+Rendering (M3) is planned with [Remotion](https://www.remotion.dev/) as the first backend. Remotion has its own license, which requires a paid license for some companies; the render backend will be replaceable.
