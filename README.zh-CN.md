@@ -4,7 +4,7 @@
 
 <p align="center">在视频上直接“指”出你的意思；AI agent 收到的是结构化的需求包，动手前先把它的理解画回给你看。</p>
 
-<p align="center"><a href="README.md">English</a> · <a href="docs/01-DESIGN.md">设计文档</a> · <a href="LICENSE">Apache-2.0</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="LICENSE">Apache-2.0</a></p>
 
 ![Aulve 工作区：画面上框出一个区域，时间轴上有切点、运动、音频和卡点轨道](docs/images/workspace.zh.webp)
 
@@ -148,13 +148,13 @@ npm run screenshots                   # 本文的截图（先运行 accuracy:rea
 | `packages/core` | 共享的 TypeScript：数据结构（zod）和帧地址 |
 | `engine` | Python 分析引擎（uv 项目），通过 stdio 走 JSON-RPC |
 | `spec/frame-address` | TypeScript 和 Python 两套帧地址解析器共用的一致性用例 |
-| `docs` | 设计、决定和参考资料 |
+| `docs/images` | 本文的截图 |
 
-设计见 [docs/01-DESIGN.md](docs/01-DESIGN.md)；借鉴的做法、用到的库和许可证见 [docs/02-REFERENCES.md](docs/02-REFERENCES.md)。默认依赖都是宽松许可证。
+用到的库、借鉴的做法、移植的代码和测试素材，以及它们的许可证，见 [THIRD_PARTY.md](THIRD_PARTY.md)。默认依赖都是宽松许可证。
 
 ### 帧地址
 
-`08s10f` 是从第 8 秒第一帧开始数的第 10 帧。也可以写 `#250`、`8.33s`、`500ms`、`-1f`、`@cut3+2f`、`2s..<4s:2f`、`m1@08s10f`。秒数来自解码时间戳的真实时间，所以非整数帧率（30000/1001）和可变帧率都没问题。详见设计文档 6.1 节。
+`08s10f` 是从第 8 秒第一帧开始数的第 10 帧。也可以写 `#250`、`8.33s`、`500ms`、`-1f`、`@cut3+2f`、`2s..<4s:2f`、`m1@08s10f`。秒数来自解码时间戳的真实时间，所以非整数帧率（30000/1001）和可变帧率都没问题。TypeScript 和 Python 两套解析器通过 `spec/frame-address/cases.json` 里的同一组用例。
 
 ## 许可证与致谢
 

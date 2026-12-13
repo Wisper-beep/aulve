@@ -4,7 +4,7 @@
 
 <p align="center">Point at what you mean in a video. An AI agent gets it as a structured brief, and shows you what it understood before it acts.</p>
 
-<p align="center"><a href="README.zh-CN.md">中文说明</a> · <a href="docs/01-DESIGN.md">Design (Chinese)</a> · <a href="LICENSE">Apache-2.0</a></p>
+<p align="center"><a href="README.zh-CN.md">中文说明</a> · <a href="LICENSE">Apache-2.0</a></p>
 
 ![The Aulve workspace: a region drawn on a frame, the timeline with cuts, motion, audio and sync lanes](docs/images/workspace.en.webp)
 
@@ -148,13 +148,13 @@ npm run screenshots                   # the pictures in this README (after accur
 | `packages/core` | Shared TypeScript: schemas (zod) and frame addresses |
 | `engine` | Python analysis engine (uv project), JSON-RPC over stdio |
 | `spec/frame-address` | Conformance cases shared by the TypeScript and Python address parsers |
-| `docs` | Design, decisions and references (in Chinese) |
+| `docs/images` | The pictures in this README |
 
-The design is in [docs/01-DESIGN.md](docs/01-DESIGN.md); borrowed ideas, libraries and their licenses are in [docs/02-REFERENCES.md](docs/02-REFERENCES.md). Default dependencies have permissive licenses.
+Libraries, borrowed ideas, ported code and test media, with their licenses, are listed in [THIRD_PARTY.md](THIRD_PARTY.md). Default dependencies have permissive licenses.
 
 ### Frame addresses
 
-`08s10f` is frame 10 counted from the first frame of second 8. Also accepted: `#250`, `8.33s`, `500ms`, `-1f`, `@cut3+2f`, `2s..<4s:2f`, `m1@08s10f`. Seconds are real time from decoded timestamps, so non-integer (30000/1001) and variable frame rates work. See section 6.1 of the design document.
+`08s10f` is frame 10 counted from the first frame of second 8. Also accepted: `#250`, `8.33s`, `500ms`, `-1f`, `@cut3+2f`, `2s..<4s:2f`, `m1@08s10f`. Seconds are real time from decoded timestamps, so non-integer (30000/1001) and variable frame rates work. Both parsers (TypeScript and Python) pass the same cases in `spec/frame-address/cases.json`.
 
 ## License and credits
 

@@ -2,7 +2,7 @@
 
 yt-dlp (Unlicense) finds and downloads the streams for 1000+ sites. Many sites
 serve video and audio as separate streams; yt-dlp would merge them with an
-FFmpeg executable, which Aulve does not ship (docs/02-REFERENCES.md section 4),
+FFmpeg executable, which Aulve does not ship (see THIRD_PARTY.md),
 so each stream is downloaded on its own and PyAV, already used for analysis,
 copies the packets into one file without re-encoding.
 
