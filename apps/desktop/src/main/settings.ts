@@ -27,6 +27,7 @@ const SettingsSchema = z.object({
     .catch({ enabled: true, port: DEFAULT_MCP_PORT }),
   logging: z.object({ detail: z.enum(['standard', 'verbose']).catch('standard') }).catch({ detail: 'standard' }),
   activity: z.object({ enabled: z.boolean().catch(true) }).catch({ enabled: true }),
+  motion: z.enum(['system', 'reduced']).catch('system'),
 });
 
 export function defaultLanguage(locale: string): Language {
@@ -54,6 +55,7 @@ export class SettingsStore {
       mcp: { enabled: true, port: DEFAULT_MCP_PORT },
       logging: { detail: 'standard' },
       activity: { enabled: true },
+      motion: 'system',
     };
     let loaded = defaults;
     try {
@@ -81,6 +83,7 @@ export class SettingsStore {
     const next: Settings = { ...this.settings, engine: { ...this.settings.engine }, mcp: { ...this.settings.mcp }, logging: { ...this.settings.logging }, activity: { ...this.settings.activity } };
     if (patch.language) next.language = patch.language;
     if (patch.theme) next.theme = patch.theme;
+    if (patch.motion) next.motion = patch.motion;
     if (patch.engine) next.engine = stripUndefined({ ...next.engine, ...patch.engine });
     if (patch.mcp) next.mcp = SettingsSchema.shape.mcp.parse({ ...next.mcp, ...patch.mcp });
     if (patch.logging) next.logging = SettingsSchema.shape.logging.parse({ ...next.logging, ...patch.logging });

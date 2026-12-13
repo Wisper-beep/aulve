@@ -15,3 +15,107 @@ code,
 .mono {
   font-family: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono', monospace;
 }
+
+/* The top bar stands in for the system title bar: its empty parts drag the window. */
+.aulve-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.aulve-drag button,
+.aulve-drag [role='button'],
+.aulve-drag [role='menuitem'],
+.aulve-drag input,
+.aulve-drag img {
+  -webkit-app-region: no-drag;
+}
+
+/*
+ * Motion (docs/01-DESIGN.md section 18, workspace): small, light and switchable. Only transform,
+ * scale, translate and opacity move (the compositor's work, no relayout), 120-220 ms. All of it
+ * is dropped when the system asks for reduced motion or the help menu's "Reduce motion" is on
+ * (html[data-motion="reduced"]).
+ */
+:root {
+  --aulve-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --aulve-ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --aulve-fast: 120ms;
+  --aulve-mid: 200ms;
+}
+
+/* Buttons grow a little under the pointer and give a little when pressed. */
+.aulve-press {
+  transition: scale var(--aulve-fast) var(--aulve-ease), background-color var(--aulve-fast) linear;
+}
+.aulve-press:hover:not(:disabled) {
+  scale: 1.06;
+}
+.aulve-press:active:not(:disabled) {
+  scale: 0.94;
+  transition-duration: 60ms;
+}
+
+/* The selection marker slides to its place and stretches on the way, like a drop of liquid. */
+.aulve-liquid {
+  transition: translate var(--aulve-mid) var(--aulve-ease-spring), scale var(--aulve-mid) var(--aulve-ease);
+}
+.aulve-liquid-v {
+  animation: aulve-stretch-v var(--aulve-mid) var(--aulve-ease);
+}
+@keyframes aulve-stretch-v {
+  40% {
+    scale: 1 1.7;
+  }
+}
+.aulve-liquid-h {
+  animation: aulve-stretch-h var(--aulve-mid) var(--aulve-ease);
+}
+@keyframes aulve-stretch-h {
+  40% {
+    scale: 1.25 1;
+  }
+}
+
+/* A new tab or tree row fades in. */
+.aulve-appear {
+  animation: aulve-appear var(--aulve-mid) var(--aulve-ease);
+}
+@keyframes aulve-appear {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+/* Where a jump landed: a ring spreads out once and fades. */
+.aulve-ping {
+  animation: aulve-ping 600ms var(--aulve-ease) 1;
+}
+@keyframes aulve-ping {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 14px transparent;
+  }
+}
+
+html[data-motion='reduced'] *,
+html[data-motion='reduced'] *::before,
+html[data-motion='reduced'] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+html[data-motion='reduced'] .aulve-press {
+  scale: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .aulve-press {
+    scale: none !important;
+  }
+}

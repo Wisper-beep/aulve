@@ -141,6 +141,8 @@ export function helpers(page: Page) {
 
   const selectMedia = async (id: string): Promise<void> => {
     await page.getByTestId(`media-item-${id}`).click();
+    // A tab coming back restores its frame once loaded: wait for that before going to the start.
+    await waitFor(`media ${id} on screen`, () => page.locator('[data-testid="preview"]').evaluate((el) => [el.getAttribute('data-media'), el.getAttribute('data-status')]), ([m, s]) => m === id && s === 'ready');
     await focusBody();
     await press('Home'); // re-selecting the active media keeps its frame
     await expectFrame(0);

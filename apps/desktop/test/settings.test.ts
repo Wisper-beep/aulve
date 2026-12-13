@@ -32,6 +32,7 @@ describe('settings', () => {
       mcp: { enabled: true, port: 47821 },
       logging: { detail: 'standard' },
       activity: { enabled: true },
+      motion: 'system',
     });
 
     await store.update({ theme: 'light', engine: { defaultIndex: 'https://mirror.example/simple' } });
@@ -47,18 +48,19 @@ describe('settings', () => {
       mcp: { enabled: true, port: 47821 },
       logging: { detail: 'standard' },
       activity: { enabled: true },
+      motion: 'system',
     });
     expect(JSON.parse(await readFile(file, 'utf8')).theme).toBe('light');
   });
 
   it('read-only (the smoke run): reads the file, keeps changes in memory, never writes', async () => {
     const file = join(dir, 'settings.json');
-    const before = JSON.stringify({ theme: 'light', recentProjects: ['C:\mine'] });
+    const before = JSON.stringify({ theme: 'light', recentProjects: ['C:\\mine'] });
     await writeFile(file, before);
     const store = await SettingsStore.load(file, 'en-US', { readOnly: true });
-    expect(store.get().recentProjects).toEqual(['C:\mine']);
-    await store.addRecent('C:\smoke');
-    expect(store.get().recentProjects).toEqual(['C:\smoke', 'C:\mine']);
+    expect(store.get().recentProjects).toEqual(['C:\\mine']);
+    await store.addRecent('C:\\smoke');
+    expect(store.get().recentProjects).toEqual(['C:\\smoke', 'C:\\mine']);
     expect(await readFile(file, 'utf8')).toBe(before);
   });
 

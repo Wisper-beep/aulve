@@ -64,9 +64,11 @@ export interface Settings {
   logging: { detail: 'standard' | 'verbose' };
   /** The activity history in each project's .aulve/activity (on unless turned off). */
   activity: { enabled: boolean };
+  /** Interface motion: follow the system's reduced-motion setting, or always reduce it. */
+  motion: 'system' | 'reduced';
 }
 
-export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme'>> & {
+export type SettingsPatch = Partial<Pick<Settings, 'language' | 'theme' | 'motion'>> & {
   engine?: Settings['engine'];
   mcp?: Partial<Settings['mcp']>;
   logging?: Partial<Settings['logging']>;
@@ -124,6 +126,14 @@ export interface OpenProject {
 export type ImportMode = 'link' | 'copy';
 
 /** What the app knows about one media file of the project. */
+/** One entry of the project folder in the file view; `path` is project-relative with "/". */
+export interface ProjectEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+  size?: number;
+}
+
 export interface MediaItem {
   ref: MediaRef;
   /** Absolute path on this machine. */
@@ -435,6 +445,10 @@ export interface AulveApi {
     open(dir: string): Promise<Result<OpenProject>>;
     current(): Promise<OpenProject | null>;
     reveal(dir: string): Promise<void>;
+    /** One folder of the open project (project-relative, "" for the root), hidden entries left out. */
+    listDir(path: string): Promise<Result<ProjectEntry[]>>;
+    /** Open a file of the open project with the system's default app. */
+    openFile(path: string): Promise<Result<void>>;
     forgetRecent(dir: string): Promise<Settings>;
     /** Fires when the open project changes (opened, media imported, files edited). */
     onChanged(listener: (project: OpenProject | null) => void): () => void;
@@ -537,6 +551,8 @@ export const IPC = {
   projectOpen: 'project:open',
   projectCurrent: 'project:current',
   projectReveal: 'project:reveal',
+  projectListDir: 'project:list-dir',
+  projectOpenFile: 'project:open-file',
   projectForgetRecent: 'project:forget-recent',
   mediaImportInteractive: 'media:import-interactive',
   mediaList: 'media:list',

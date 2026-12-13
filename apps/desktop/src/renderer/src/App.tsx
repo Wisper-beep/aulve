@@ -18,7 +18,6 @@ import {
   MessageBarBody,
   MessageBarTitle,
   Spinner,
-  Text,
   Toolbar,
   ToolbarRadioButton,
   Tooltip,
@@ -38,12 +37,9 @@ import {
   Folder20Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
-  LocalLanguage20Regular,
   Video20Regular,
-  WeatherMoon20Regular,
-  WeatherSunny20Regular,
 } from '@fluentui/react-icons';
-import { type ReactElement, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   type Annotation,
   type AnnotationPatch,
@@ -88,12 +84,14 @@ import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
 import { FramesViewer } from './components/FramesViewer';
 import { TaskStatus } from './components/TaskStatus';
-import { HelpMenu } from './components/Diagnostics';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
 import { Inspector, isEngineBusy } from './components/Inspector';
+import { FileTree } from './components/FileTree';
 import { MediaPanel } from './components/MediaPanel';
+import { TabBar } from './components/TabBar';
+import { TitleBar } from './components/TitleBar';
 import { folderName } from './components/common';
 import { Preview } from './components/Preview';
 import { ResizeHandle, useLayoutSizes } from './components/ResizeHandle';
@@ -157,6 +155,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [playing, setPlaying] = useState(false);
   const [peaks, setPeaks] = useState<MediaPeaks | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  /** Open tabs (media ids, in order) and where each one was left (docs/01-DESIGN.md section 18, workspace). */
+  const [tabs, setTabs] = useState<string[]>([]);
+  const tabView = useRef(new Map<string, { frame: number; selection: Selection | null }>());
   /** Side panel: media list or briefs list. */
   const [panel, setPanel] = useState<'media' | 'briefs' | null>('media');
   const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
@@ -193,6 +196,10 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   useEffect(() => {
     document.documentElement.lang = settings.language;
   }, [settings.language]);
+  useEffect(() => {
+    if (settings.motion === 'reduced') document.documentElement.dataset.motion = 'reduced';
+    else delete document.documentElement.dataset.motion;
+  }, [settings.motion]);
 
   useEffect(() => {
     void api.project.current().then(setProject);
@@ -440,6 +447,79 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     [reloadAnnotations],
   );
 
+  // Tabs: the media on screen is always one of them; leaving a tab remembers its frame and selection,
+  // coming back restores them (once its timeline has loaded). Kept per project in localStorage.
+  const prevActive = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevActive.current;
+    if (prev && prev !== activeId) tabView.current.set(prev, { frame: frameRef.current, selection: selectionRef.current });
+    prevActive.current = activeId;
+    if (!activeId) return;
+    setTabs((ts) => (ts.includes(activeId) ? ts : [...ts, activeId]));
+    const saved = tabView.current.get(activeId);
+    if (saved && !pendingGo.current) pendingGo.current = { media: activeId, frame: saved.frame, selection: saved.selection };
+  }, [activeId]);
+  useEffect(() => {
+    tabView.current.clear();
+    prevActive.current = null;
+    if (!project) return setTabs([]);
+    try {
+      const saved = JSON.parse(localStorage.getItem(`aulve.tabs:${project.dir}`) ?? 'null') as { tabs?: unknown } | null;
+      setTabs(Array.isArray(saved?.tabs) ? saved.tabs.filter((x): x is string => typeof x === 'string') : []);
+    } catch {
+      setTabs([]);
+    }
+  }, [project?.dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Tabs of media that are gone are dropped; the list is saved.
+  useEffect(() => {
+    if (!project) return;
+    // The media on screen keeps its tab: just after an import it can be active before the list has it.
+    const known = tabs.filter((id) => id === activeId || media.some((m) => m.ref.id === id));
+    if (media.length > 0 && known.length !== tabs.length) return setTabs(known);
+    localStorage.setItem(`aulve.tabs:${project.dir}`, JSON.stringify({ tabs }));
+  }, [tabs, media, activeId, project?.dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closeTab = (id: string) => {
+    tabView.current.delete(id);
+    const i = tabs.indexOf(id);
+    const next = tabs.filter((x) => x !== id);
+    setTabs(next);
+    if (id === activeIdRef.current) setActiveId(next[Math.min(i, next.length - 1)] ?? null);
+  };
+  const cycleTab = (step: number) => {
+    if (tabs.length < 2 || !activeId) return;
+    const i = tabs.indexOf(activeId);
+    setActiveId(tabs[(i + step + tabs.length) % tabs.length]!);
+  };
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
+  const cycleTabRef = useRef(cycleTab);
+  cycleTabRef.current = cycleTab;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key.toLowerCase() === 'w' && activeIdRef.current) {
+        e.preventDefault();
+        closeTabRef.current(activeIdRef.current);
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        cycleTabRef.current(e.shiftKey ? -1 : 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // The activity bar's marker follows the active view.
+  const navRef = useRef<HTMLElement>(null);
+  const [navMark, setNavMark] = useState<{ y: number; h: number; n: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = navRef.current?.querySelector<HTMLElement>('[data-nav-active="true"]');
+    if (!el) return setNavMark((m) => (m ? null : m));
+    const y = el.offsetTop + 10;
+    const h = Math.max(el.offsetHeight - 20, 8);
+    setNavMark((m) => (m && m.y === y && m.h === h ? m : { y, h, n: (m?.n ?? 0) + 1 }));
+  });
+
   // Frame timeline of the active media.
   useEffect(() => {
     setTimeline(null);
@@ -604,9 +684,10 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
 
   // Going to something on another media waits until that media's timeline has loaded
   // (switching media resets the frame and the selected annotation).
-  const pendingGo = useRef<{ media: string; frame?: number; annotation?: string } | null>(null);
-  const applyGo = (g: { frame?: number; annotation?: string }, count: number) => {
+  const pendingGo = useRef<{ media: string; frame?: number; annotation?: string; selection?: Selection | null } | null>(null);
+  const applyGo = (g: { frame?: number; annotation?: string; selection?: Selection | null }, count: number) => {
     if (g.annotation) setSelectedAnn(g.annotation);
+    if (g.selection !== undefined) setSelection(g.selection);
     if (g.frame !== undefined) {
       setPlaying(false);
       setFrame(Math.min(Math.max(g.frame, 0), count - 1));
@@ -824,38 +905,39 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     <I18nContext.Provider value={i18n}>
       <FluentProvider theme={settings.theme === 'dark' ? darkTheme : lightTheme} style={{ height: '100%' }}>
         <div className={styles.shell}>
-          <header className={styles.cmd}>
-            <img src={logoUrl} alt="" width={22} height={22} className={styles.logo} />
-            <Text className={styles.brand}>Aulve</Text>
-            <span className={styles.cmdSlash}>/</span>
-            <ProjectMenu project={project} recent={settings.recentProjects} onResult={handleProjectResult} />
-            <div className={styles.spacer} />
-            <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
-              <Button appearance="primary" size="small" icon={<Bot20Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && openComposer()} data-testid="cmd-send-to-agent">
-                {t('cmd.sendToAgent')}
-                <span className={styles.kbd}>Ctrl+Enter</span>
-              </Button>
-            </Tooltip>
-            <span className={styles.cmdDivider} />
-            <Tooltip content={t('cmd.language')} relationship="label">
-              <Button appearance="subtle" size="small" icon={<LocalLanguage20Regular />} onClick={() => void toggleLanguage()} data-testid="cmd-language" />
-            </Tooltip>
-            <Tooltip content={settings.theme === 'dark' ? t('cmd.themeLight') : t('cmd.themeDark')} relationship="label">
-              <Button
-                appearance="subtle"
-                size="small"
-                icon={settings.theme === 'dark' ? <WeatherSunny20Regular /> : <WeatherMoon20Regular />}
-                onClick={() => void toggleTheme()}
-                data-testid="cmd-theme"
-              />
-            </Tooltip>
-            <HelpMenu settings={settings} onSettings={onSettings} hasProject={project !== null} />
-          </header>
+          <TitleBar
+            logo={logoUrl}
+            settings={settings}
+            onSettings={onSettings}
+            project={project}
+            onResult={handleProjectResult}
+            projectSwitcher={<ProjectMenu project={project} recent={settings.recentProjects} onResult={handleProjectResult} />}
+            action={
+              <Tooltip content={canCompose ? t('cmd.sendToAgentTip') : t('brief.needMedia')} relationship="description">
+                <Button appearance="primary" size="small" icon={<Bot20Regular />} disabledFocusable={!canCompose} onClick={() => canCompose && openComposer()} className="aulve-press" data-testid="cmd-send-to-agent">
+                  {t('cmd.sendToAgent')}
+                  <span className={styles.kbd}>Ctrl+Enter</span>
+                </Button>
+              </Tooltip>
+            }
+            onImport={(m) => void importInteractive(m)}
+            onImportUrl={() => setUrlImportOpen(true)}
+            onCloseTab={project && activeId ? () => closeTab(activeId) : null}
+            panel={project ? panel : null}
+            onPanel={(v) => setPanel(v)}
+            onToggleTheme={() => void toggleTheme()}
+            onToggleLanguage={() => void toggleLanguage()}
+          />
 
-          <nav className={styles.nav}>
+          <nav className={styles.nav} ref={navRef}>
+            {navMark && (
+              <span className={styles.navMarker} style={{ translate: `0 ${navMark.y}px`, height: `${navMark.h}px` }} aria-hidden>
+                <span key={navMark.n} className={mergeClasses(styles.navMarkerFill, 'aulve-liquid-v')} />
+              </span>
+            )}
             <NavButton
-              icon={<Video20Regular />}
-              label={t('nav.media')}
+              icon={<FolderOpen20Regular />}
+              label={t('nav.files')}
               active={panel === 'media' && project !== null}
               disabled={!project}
               onClick={() => setPanel((p) => (p === 'media' ? null : 'media'))}
@@ -876,8 +958,28 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             <div className={styles.panel} style={{ width: panelWidth }}>
               {panel === 'media' ? (
                 <>
-                  <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
-                  {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
+                  <div className={styles.mediaSection}>
+                    <MediaPanel items={media} activeId={activeId} onSelect={setActiveId} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
+                    {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
+                  </div>
+                  <FileTree
+                    projectDir={project.dir}
+                    projectName={project.manifest.name}
+                    media={media}
+                    activeMediaId={activeId}
+                    refreshKey={[project, briefs, allAnnotations.length, catalog.length]}
+                    onOpenMedia={setActiveId}
+                    onAddMedia={(path) => void importDropped([path])}
+                    onOpenBrief={(id) => {
+                      setPanel('briefs');
+                      setActiveBriefId(id);
+                    }}
+                    onOpenFile={(path) =>
+                      void api.project.openFile(path).then((r) => {
+                        if (!r.ok) setNotice(errorNotice(t, r.error));
+                      })
+                    }
+                  />
                 </>
               ) : (
                 <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
@@ -887,6 +989,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           )}
 
           <main className={styles.main}>
+            {project && <TabBar tabs={tabs.flatMap((id) => media.find((m) => m.ref.id === id) ?? [])} activeId={activeId} onSelect={setActiveId} onClose={closeTab} />}
             <div className={styles.mainTop}>
               {project && active && timeline ? (
                 <Preview
@@ -1156,7 +1259,7 @@ function NavButton({
 }) {
   const styles = useShellStyles();
   return (
-    <div className={mergeClasses(styles.navSlot, active && styles.navSlotActive)}>
+    <div className={mergeClasses(styles.navSlot, active && styles.navSlotActive)} data-nav-active={active ? 'true' : undefined}>
       <Tooltip content={label} relationship="label" positioning="after">
         <Button
           appearance="subtle"
@@ -1164,7 +1267,7 @@ function NavButton({
           icon={icon}
           disabled={disabled}
           aria-pressed={active}
-          className={mergeClasses(styles.navButton, active && styles.navActive)}
+          className={mergeClasses(styles.navButton, active && styles.navActive, 'aulve-press')}
           onClick={onClick}
           data-testid={testId}
         />

@@ -32,7 +32,7 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { ArrowDownload16Regular, ArrowDownload20Regular, Copy20Regular, Delete20Regular, Folder20Regular, QuestionCircle20Regular } from '@fluentui/react-icons';
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactElement, useEffect, useMemo, useState } from 'react';
 import type { ExportItem, ExportPreview, ExportRange, PreparedExport, Settings } from '../../../shared/api';
 import { type MessageKey, useI18n } from '../i18n';
 
@@ -90,7 +90,23 @@ const useStyles = makeStyles({
 const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** The help menu of the command bar. */
-export function HelpMenu({ settings, onSettings, hasProject }: { settings: Settings; onSettings: (s: Settings) => void; hasProject: boolean }) {
+export function HelpMenu({
+  settings,
+  onSettings,
+  hasProject,
+  open,
+  onOpenChange,
+  trigger,
+}: {
+  settings: Settings;
+  onSettings: (s: Settings) => void;
+  hasProject: boolean;
+  /** Controlled by the menu bar (Alt+H). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** The menu bar's title button; an icon button when left out. */
+  trigger?: ReactElement;
+}) {
   const styles = useStyles();
   const { t } = useI18n();
   const [exporting, setExporting] = useState(false);
@@ -121,11 +137,18 @@ export function HelpMenu({ settings, onSettings, hasProject }: { settings: Setti
 
   return (
     <span className={styles.anchor}>
-      <Menu checkedValues={checked} onCheckedValueChange={(_e, d) => void onCheck(d.name, d.checkedItems)}>
+      <Menu
+        checkedValues={checked}
+        onCheckedValueChange={(_e, d) => void onCheck(d.name, d.checkedItems)}
+        positioning="below-start"
+        {...(open !== undefined && { open, onOpenChange: (_e: unknown, d: { open: boolean }) => onOpenChange?.(d.open) })}
+      >
         <MenuTrigger disableButtonEnhancement>
-          <Tooltip content={t('help.button')} relationship="label">
-            <Button appearance="subtle" size="small" icon={<QuestionCircle20Regular />} data-testid="cmd-help" />
-          </Tooltip>
+          {trigger ?? (
+            <Tooltip content={t('help.button')} relationship="label">
+              <Button appearance="subtle" size="small" icon={<QuestionCircle20Regular />} data-testid="cmd-help" />
+            </Tooltip>
+          )}
         </MenuTrigger>
         <MenuPopover>
           <MenuList>

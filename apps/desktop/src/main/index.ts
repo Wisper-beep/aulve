@@ -13,6 +13,7 @@ import { handleMediaProtocol, registerMediaScheme } from './media-protocol.js';
 import { absoluteMediaPath } from './project/media-store.js';
 import { engineDir, engineEnvDir, logDir, mcpTokenFile, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
 import { SettingsStore } from './settings.js';
+import { titleBarOptions } from './window-chrome.js';
 import windowIcon from '../../resources/icon.png?asset';
 
 const smokeMode = process.argv.includes('--smoke');
@@ -39,6 +40,7 @@ function createWindow(theme: 'dark' | 'light'): BrowserWindow {
     title: 'Aulve',
     backgroundColor: theme === 'dark' ? '#141414' : '#f5f5f5',
     autoHideMenuBar: true,
+    ...titleBarOptions(theme),
     // macOS takes the icon from the app bundle; Windows and Linux need it on the window.
     ...(process.platform === 'darwin' ? {} : { icon: windowIcon }),
     webPreferences: {

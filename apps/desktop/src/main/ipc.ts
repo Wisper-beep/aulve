@@ -19,6 +19,8 @@ import { type InterpretationStoreOptions, readInterpretation, syncInterpretation
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { fetchIntoProject } from './project/media-fetch.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline, probeMedia } from './project/media-store.js';
+import { insideProject, listProjectDir } from './project/project-files.js';
+import { titleBarOverlay } from './window-chrome.js';
 import { createProject, folderContents, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
 
@@ -309,6 +311,8 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.settingsUpdate, async (_e, patch: SettingsPatch) => {
     const next = await ctx.settings.update(patch);
     if (patch?.mcp) await ctx.mcp?.apply(next.mcp); // e.g. a new port restarts the server
+    // The system's window buttons are drawn over the top bar: give them the new theme's colours.
+    if (patch?.theme && process.platform !== 'darwin') ctx.window()?.setTitleBarOverlay(titleBarOverlay(next.theme));
     return next;
   });
 
@@ -363,6 +367,14 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.projectReveal, async (_e, dir: string) => {
     await shell.openPath(String(dir));
   });
+  handle(IPC.projectListDir, (_e, path: unknown) => asResult(() => listProjectDir(requireProject(ctx).dir, typeof path === 'string' ? path : '')));
+  handle(IPC.projectOpenFile, (_e, path: unknown) =>
+    asResult(async () => {
+      const file = insideProject(requireProject(ctx).dir, typeof path === 'string' ? path : '');
+      const failed = await shell.openPath(file);
+      if (failed) throw new AulveError('E_OPEN_FAILED', `Could not open ${file}: ${failed}`, 'Open it from the file manager instead.');
+    }),
+  );
   handle(IPC.projectForgetRecent, (_e, dir: string) => ctx.settings.removeRecent(String(dir)));
 
   handle(IPC.mediaImportInteractive, async (_e, mode: ImportMode) => {

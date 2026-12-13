@@ -22,6 +22,8 @@ const api: AulveApi = {
     open: (dir) => ipcRenderer.invoke(IPC.projectOpen, dir),
     current: () => ipcRenderer.invoke(IPC.projectCurrent),
     reveal: (dir) => ipcRenderer.invoke(IPC.projectReveal, dir),
+    listDir: (path) => ipcRenderer.invoke(IPC.projectListDir, path),
+    openFile: (path) => ipcRenderer.invoke(IPC.projectOpenFile, path),
     forgetRecent: (dir) => ipcRenderer.invoke(IPC.projectForgetRecent, dir),
     onChanged: (listener) => {
       const handler = (_e: Electron.IpcRendererEvent, project: OpenProject | null) => listener(project);

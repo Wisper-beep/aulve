@@ -48,6 +48,7 @@ export const useShellStyles = makeStyles({
   // Left rail: one button per side panel.
   nav: {
     gridArea: 'nav',
+    position: 'relative',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
@@ -57,21 +58,25 @@ export const useShellStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground3,
   },
   navSlot: { position: 'relative', display: 'flex' },
-  navSlotActive: {
-    '::before': {
-      content: '""',
-      position: 'absolute',
-      left: '-4px',
-      top: '10px',
-      bottom: '10px',
-      width: '3px',
-      borderRadius: tokens.borderRadiusCircular,
-      backgroundColor: tokens.colorBrandBackground,
-    },
+  navSlotActive: {},
+  // The active view's marker: slides between the buttons and stretches on the way (global.css).
+  navMarker: {
+    position: 'absolute',
+    left: '2px',
+    top: 0,
+    width: '3px',
+    pointerEvents: 'none',
+    transitionProperty: 'translate, height',
+    transitionDuration: 'var(--aulve-mid)',
+    transitionTimingFunction: 'var(--aulve-ease-spring)',
   },
+  navMarkerFill: { display: 'block', width: '100%', height: '100%', borderRadius: tokens.borderRadiusCircular, backgroundColor: tokens.colorBrandBackground },
   navButton: { color: tokens.colorNeutralForeground3 },
   navActive: { color: tokens.colorBrandForeground1, backgroundColor: tokens.colorSubtleBackgroundSelected },
   navBadge: { position: 'absolute', top: '-2px', right: '-4px', pointerEvents: 'none' },
+
+  // The media list on top of the file tree in the files view.
+  mediaSection: { display: 'flex', flexDirection: 'column', flexShrink: 0, maxHeight: '42%', minHeight: '96px', borderBottom: `1px solid ${tokens.colorNeutralStroke2}` },
 
   // Side panel (media or briefs), resizable.
   panel: {

@@ -240,7 +240,7 @@ export function Preview({ item, timelineFile, frame, playing, onFrame, onPlaying
         {mismatch && <Caption1 className={mergeClasses(styles.warn, shell.shrink)}>{t('preview.mismatch', { decoded: String(shown) })}</Caption1>}
         {headerExtra}
       </div>
-      <div ref={stageRef} className={styles.stage} data-testid="preview" data-status={status} data-frame={frame} data-decoded-frame={shown ?? ''} data-playing={playing}>
+      <div ref={stageRef} className={styles.stage} data-testid="preview" data-media={item.ref.id} data-status={status} data-frame={frame} data-decoded-frame={shown ?? ''} data-playing={playing}>
         <video ref={videoRef} src={url} preload="auto" className={`${styles.layer} ${playing ? '' : styles.hidden}`} />
         <canvas ref={canvasRef} className={`${styles.layer} ${playing ? styles.hidden : ''}`} />
         {renderOverlay && status === 'ready' && stage && picture && stage.w > 0 && stage.h > 0 && renderOverlay(containRect(stage, picture))}
