@@ -25,6 +25,8 @@ import { INTERP_COLOR } from './Interpretation';
 const RULER = 24;
 /** Annotation lane under the ruler. */
 const LANE = 14;
+/** The height, in the canvas, of an annotation's anchor for lines from another timeline. */
+export const ANCHOR_Y = RULER + LANE / 2;
 /** How far from a selection edge (px) the pointer grabs it. */
 const EDGE_GRAB = 8;
 /** Interpretation lane under the annotation lane, only while there is something to show. */
@@ -77,6 +79,13 @@ export interface TimelineProps {
   onSelectionEdited?: (before: Selection, after: Selection) => void;
   /** The selection is an annotation's range (dragging its edges retimes it): drawn in this colour. */
   selectionColor?: string | null;
+  /**
+   * Where the annotations on screen sit, after each draw: "id:x" pairs (x in the canvas's pixels,
+   * at the middle of the annotation lane, ANCHOR_Y), for lines between two timelines in a split.
+   */
+  onAnchors?: (anchors: string) => void;
+  /** Test id of the canvas (a second timeline in a split view has its own). */
+  testId?: string;
   annotations?: ResolvedAnnotation[];
   selectedAnnotation?: string | null;
   onSelectAnnotation?: (item: ResolvedAnnotation) => void;
@@ -216,6 +225,8 @@ export function TimelineView({
   onSelection,
   onSelectionEdited,
   selectionColor = null,
+  onAnchors,
+  testId = 'timeline',
   annotations = [],
   selectedAnnotation = null,
   onSelectAnnotation,
@@ -244,6 +255,8 @@ export function TimelineView({
   trackShown = true,
 }: TimelineProps) {
   const styles = useStyles();
+  const onAnchorsRef = useRef(onAnchors);
+  onAnchorsRef.current = onAnchors;
   const shell = useShellStyles();
   const { t } = useI18n();
   const tl = useMemo(() => createTimeline(timelineFile.timeline), [timelineFile]);
@@ -432,6 +445,16 @@ export function TimelineView({
         }
       }
     }
+
+    onAnchorsRef.current?.(
+      annotations
+        .flatMap((item) => {
+          if (item.start < 0) return [];
+          const ax = item.end > item.start ? x(frameSeconds(tl, item.start)) + 4 : (x(frameSeconds(tl, item.start)) + x(frameEndSeconds(tl, item.end))) / 2;
+          return ax >= 0 && ax <= width ? [`${item.a.id}:${Math.round(ax)}`] : [];
+        })
+        .join(','),
+    );
 
     // Links between annotations of this media: an arc over the lane from one to the other, arrow at
     // the target; a link to another media: a small dot of its colour at the annotation's end.
@@ -1173,7 +1196,7 @@ export function TimelineView({
     <section className={shell.pane}>
       <div className={shell.paneHeader}>
         <Tooltip content={t('timeline.fit')} relationship="label">
-          <Button size="small" appearance="subtle" icon={<ArrowMaximize20Regular />} onClick={() => setView({ scale: minScale, scroll: 0 })} />
+          <Button size="small" appearance="subtle" icon={<ArrowMaximize20Regular />} onClick={() => setView({ scale: minScale, scroll: 0 })} data-testid={`${testId}-fit`} />
         </Tooltip>
         <Tooltip content={t('timeline.zoomOut')} relationship="label">
           <Button size="small" appearance="subtle" icon={<ZoomOut20Regular />} onClick={() => zoom(1 / 2)} />
@@ -1229,7 +1252,8 @@ export function TimelineView({
           setTrackHover(null);
           if (!drag.current) setEdgeHover(null);
         }}
-        data-testid="timeline"
+        data-testid={testId}
+        data-media={mediaId}
         data-edge-hover={edgeHover ?? ''}
         data-selection-bound={selectionColor ? 'true' : undefined}
         data-scale={view.scale}

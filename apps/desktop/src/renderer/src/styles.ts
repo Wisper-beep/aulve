@@ -123,6 +123,14 @@ export const useShellStyles = makeStyles({
     minHeight: 0,
     backgroundColor: tokens.colorNeutralStroke2,
   },
+  /** The focused pane and, in a split, the companion beside it; lines between their timelines on top. */
+  panes: { position: 'relative', flexGrow: 1, minHeight: 0, display: 'flex', gap: '1px' },
+  focusPane: { position: 'relative', flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '1px' },
+  /** In a split, a line in the brand colour on top of the focused pane. */
+  focusPaneSplit: {
+    '::before': { content: '""', position: 'absolute', left: 0, right: 0, top: 0, height: '2px', backgroundColor: tokens.colorBrandBackground, zIndex: 3, pointerEvents: 'none' },
+  },
+  companion: { order: 1, backgroundColor: tokens.colorNeutralBackground1 },
   mainTop: { flexGrow: 1, minHeight: '120px', display: 'flex', flexDirection: 'column' },
   /** A brief or an analysis result in a tab: takes the preview's and the timeline's room. */
   page: { flexGrow: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto', backgroundColor: tokens.colorNeutralBackground1 },

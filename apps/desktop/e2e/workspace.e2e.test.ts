@@ -270,6 +270,58 @@ describe.skipIf(!canRunE2e)('workspace e2e (needs uv and a build)', () => {
     expect(await page.getByTestId('timeline').isVisible()).toBe(true);
   });
 
+  it('splits the view: the media looked at before beside the focused one, a line between their timelines, focus trades places', async () => {
+    const companion = page.getByTestId('companion-pane');
+    const focus = page.getByTestId('focus-pane');
+    await page.getByTestId('tab-m2').click();
+    await waitFor('m2 open', activeTab, (id) => id === 'm2');
+    await page.getByTestId('tab-m1').click();
+    await waitFor('m1 open', activeTab, (id) => id === 'm1');
+
+    // Ctrl+\ opens m2 (looked at just before) beside m1.
+    await h.focusBody();
+    await page.keyboard.press('Control+Backslash');
+    await waitFor('companion m2', () => companion.getAttribute('data-media'), (m) => m === 'm2');
+    expect(await page.getByTestId('split-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(await focus.getAttribute('data-media')).toBe('m1');
+    await page.getByTestId('companion-timeline').waitFor();
+    const [fBox, cBox] = [await focus.boundingBox(), await companion.boundingBox()];
+    expect(cBox!.x).toBeGreaterThan(fBox!.x);
+
+    // a-0002 (m1) is linked to a-0003 (m2) as "make it like": a line from one timeline to the other,
+    // drawn while both ends are on screen (the whole of each media shown).
+    await page.getByTestId('timeline-fit').click();
+    await page.getByTestId('companion-timeline-fit').click();
+    const line = page.locator('[data-testid="split-link"][data-from="a-0002"][data-to="a-0003"]');
+    await waitFor('line between timelines', () => line.getAttribute('data-rel'), (v) => v === 'like');
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: shot('workspace-split') });
+
+    // Focusing the companion: the panes trade roles where they are (m2 focused on the right).
+    await page.getByTestId('companion-focus').click();
+    await waitFor('m2 focused', () => focus.getAttribute('data-media'), (m) => m === 'm2');
+    expect(await companion.getAttribute('data-media')).toBe('m1');
+    expect(await activeTab()).toBe('m2');
+    const [fBox2, cBox2] = [await focus.boundingBox(), await companion.boundingBox()];
+    expect(fBox2!.x).toBeGreaterThan(cBox2!.x);
+    await waitFor('line kept', () => line.count(), (n) => n === 1);
+
+    // Clicking an annotation in the companion's lane opens it in the focused pane (which it becomes).
+    const ct = page.getByTestId('companion-timeline');
+    const box = (await ct.boundingBox())!;
+    expect(Number(await page.getByTestId('split-links').getAttribute('data-lines'))).toBeGreaterThan(0);
+    const scale = Number(await ct.getAttribute('data-scale'));
+    const scroll = Number(await ct.getAttribute('data-scroll'));
+    await page.mouse.click(box.x + (2.1 - scroll) * scale, box.y + 24 + 7); // a-0002, 02s00f..02s20f on m1 (30 fps)
+    await waitFor('m1 focused again', () => focus.getAttribute('data-media'), (m) => m === 'm1');
+    await waitFor('a-0002 selected', () => page.getByTestId('ann-editor').getAttribute('data-id'), (id) => id === 'a-0002');
+
+    // Ctrl+\ again closes the split.
+    await h.focusBody();
+    await page.keyboard.press('Control+Backslash');
+    await waitFor('split closed', () => companion.count(), (n) => n === 0);
+  });
+
   it('one top bar: logo and menus, no app name; "Reduce motion" in the View menu marks the page and is kept', async () => {
     const bar = page.getByTestId('title-bar');
     expect(await bar.locator('text=Aulve').count()).toBe(0);

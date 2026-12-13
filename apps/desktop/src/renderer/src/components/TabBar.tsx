@@ -6,7 +6,7 @@
  */
 import { makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { Dismiss12Regular } from '@fluentui/react-icons';
-import { type ReactElement, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactElement, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 
 const useStyles = makeStyles({
@@ -63,6 +63,17 @@ const useStyles = makeStyles({
     transitionDuration: 'var(--aulve-mid)',
     transitionTimingFunction: 'var(--aulve-ease-spring)',
   },
+  trailing: {
+    position: 'sticky',
+    right: 0,
+    marginLeft: 'auto',
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    padding: `0 ${tokens.spacingHorizontalXS}`,
+    backgroundColor: tokens.colorNeutralBackground2,
+    borderLeft: `1px solid ${tokens.colorNeutralStroke3}`,
+  },
   markerFill: { display: 'block', width: '100%', height: '100%', borderRadius: '2px', backgroundColor: tokens.colorBrandBackground },
 });
 
@@ -81,9 +92,11 @@ export interface TabBarProps {
   activeId: string | null;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  /** Controls at the right end (the split button). */
+  trailing?: ReactNode;
 }
 
-export function TabBar({ tabs, activeId, onSelect, onClose }: TabBarProps) {
+export function TabBar({ tabs, activeId, onSelect, onClose, trailing }: TabBarProps) {
   const styles = useStyles();
   const { t } = useI18n();
   const barRef = useRef<HTMLDivElement>(null);
@@ -139,6 +152,7 @@ export function TabBar({ tabs, activeId, onSelect, onClose }: TabBarProps) {
           </div>
         );
       })}
+      {trailing && <span className={styles.trailing}>{trailing}</span>}
       {marker && (
         // The outer marker slides (translate); the inner one, new on each move, stretches once.
         <span className={styles.marker} style={{ translate: `${marker.x}px 0`, width: `${marker.w}px` }} aria-hidden>

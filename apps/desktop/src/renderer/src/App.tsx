@@ -41,6 +41,7 @@ import {
   Image16Regular,
   MusicNote216Regular,
   NoteEdit20Regular,
+  SplitVertical16Regular,
   Video16Regular,
   Video20Regular,
 } from '@fluentui/react-icons';
@@ -88,7 +89,9 @@ import { BriefComposer, type ComposerInit, type SourceOption } from './component
 import { BriefView, BriefsPanel } from './components/Briefs';
 import { InterpretationCard } from './components/Interpretation';
 import { McpStatus } from './components/McpPanel';
+import { CompanionPane } from './components/CompanionPane';
 import { FramesViewer, framesTitle } from './components/FramesViewer';
+import { SplitLinks } from './components/SplitLinks';
 import { TaskStatus } from './components/TaskStatus';
 import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressForNow, markColor, resolveAnnotations } from './annotations';
 import { AnnotationLayer } from './components/AnnotationLayer';
@@ -196,6 +199,19 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   activeTabRef.current = activeTab;
   /** The next change of the active media leaves the active tab alone (closing a media tab behind a page). */
   const keepTab = useRef(false);
+  /**
+   * Split view: a second media beside the focused one (the companion), on the given side. The two
+   * trade roles in place when the companion is focused; where the companion stands is handed over.
+   */
+  const [splitWith, setSplitWith] = useState<string | null>(null);
+  const splitWithRef = useRef(splitWith);
+  splitWithRef.current = splitWith;
+  const [splitSide, setSplitSide] = useState<'left' | 'right'>('right');
+  const companionFrame = useRef(0);
+  /** Where each timeline's annotations sit, for the lines between the two timelines. */
+  const [anchors, setAnchors] = useState<Record<string, string>>({});
+  const setAnchor = useCallback((media: string, v: string) => setAnchors((m) => (m[media] === v ? m : { ...m, [media]: v })), []);
+  const panesRef = useRef<HTMLDivElement>(null);
   /** Result tabs opened from a task this session (after a restart they come from the catalog). */
   const [resultTasks, setResultTasks] = useState<Record<string, AnalysisTask>>({});
   const tabView = useRef(new Map<string, { frame: number; selection: Selection | null }>());
@@ -493,13 +509,24 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   // Tabs: the media on screen is always one of them; leaving a tab remembers its frame and selection,
   // coming back restores them (once its timeline has loaded). Kept per project in localStorage.
   const prevActive = useRef<string | null>(null);
+  /** The media looked at before the active one: what a split opens beside it. */
+  const lastMedia = useRef<string | null>(null);
   useEffect(() => {
     const prev = prevActive.current;
-    if (prev && prev !== activeId) tabView.current.set(prev, { frame: frameRef.current, selection: selectionRef.current });
+    if (prev && prev !== activeId) {
+      tabView.current.set(prev, { frame: frameRef.current, selection: selectionRef.current });
+      lastMedia.current = prev;
+    }
     prevActive.current = activeId;
     const keep = keepTab.current;
     keepTab.current = false;
-    if (!activeId) return;
+    if (!activeId) return setSplitWith(null);
+    if (splitWithRef.current === activeId) {
+      // The companion was focused: the panes trade roles where they are; it goes on where it stood.
+      tabView.current.set(activeId, { frame: companionFrame.current, selection: tabView.current.get(activeId)?.selection ?? null });
+      setSplitWith(prev);
+      setSplitSide((side) => (side === 'right' ? 'left' : 'right'));
+    }
     setTabs((ts) => (ts.includes(activeId) ? ts : [...ts, activeId]));
     if (!keep) setActiveTab(activeId);
     const saved = tabView.current.get(activeId);
@@ -509,6 +536,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     tabView.current.clear();
     prevActive.current = null;
     setActiveTab(null);
+    setSplitWith(null);
     setResultTasks({});
     if (!project) return setTabs([]);
     try {
@@ -535,6 +563,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     setActiveTab(key);
   };
   const closeTab = (key: string) => {
+    // Closing either media of a split ends it; the other one stays.
+    if (key === splitWithRef.current || (splitWithRef.current && key === activeIdRef.current)) setSplitWith(null);
     tabView.current.delete(key);
     const i = tabs.indexOf(key);
     const next = tabs.filter((x) => x !== key);
@@ -552,6 +582,22 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       setActiveId(next.find(isMediaKey) ?? null);
     }
   };
+  /** Open a second media beside the focused one (the one looked at before, else another), or close the split. */
+  const toggleSplit = () => {
+    if (splitWithRef.current) return setSplitWith(null);
+    const current = activeIdRef.current;
+    if (!current) return;
+    const others = tabs.filter((k) => isMediaKey(k) && k !== current);
+    const last = lastMedia.current;
+    const pick = (last && last !== current && media.some((m) => m.ref.id === last) ? last : undefined) ?? others.find((k) => tabs.indexOf(k) > tabs.indexOf(current)) ?? others[others.length - 1] ?? media.find((m) => m.ref.id !== current && m.status === 'ok' && m.summary?.hasVideo)?.ref.id;
+    if (!pick) return;
+    setTabs((ts) => (ts.includes(pick) ? ts : [...ts, pick]));
+    setActiveTab(current);
+    setSplitSide('right');
+    setSplitWith(pick);
+  };
+  const toggleSplitRef = useRef(toggleSplit);
+  toggleSplitRef.current = toggleSplit;
   const cycleTab = (step: number) => {
     if (tabs.length < 2 || !activeTab) return;
     const i = tabs.indexOf(activeTab);
@@ -573,6 +619,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       } else if (e.key === 'Tab') {
         e.preventDefault();
         cycleTabRef.current(e.shiftKey ? -1 : 1);
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        toggleSplitRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -852,6 +901,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     if (!m) return [];
     return [{ key, label: m.ref.label ?? m.absPath.split(/[\\/]/).pop() ?? key, sub: key, icon: m.summary && !m.summary.hasVideo ? <MusicNote216Regular /> : <Video16Regular />, title: m.absPath }];
   });
+  const companion = splitWith && splitWith !== activeId ? (media.find((m) => m.ref.id === splitWith) ?? null) : null;
+  const timelineHeight = `min(${sizes.timeline}px, calc(100vh - 300px))`;
   const canCompose = Boolean(project && active && frameTimeline);
 
   // Mirror what is on screen to the main process for MCP (aulve_get_selection), at most every 150 ms.
@@ -1156,7 +1207,27 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           )}
 
           <main className={styles.main}>
-            {project && <TabBar tabs={tabItems} activeId={activeTab} onSelect={selectTab} onClose={closeTab} />}
+            {project && (
+              <TabBar
+                tabs={tabItems}
+                activeId={activeTab}
+                onSelect={selectTab}
+                onClose={closeTab}
+                trailing={
+                  <Tooltip content={splitWith ? t('split.closeSplit') : t('split.open')} relationship="label">
+                    <Button
+                      size="small"
+                      appearance={splitWith ? 'subtle' : 'transparent'}
+                      icon={<SplitVertical16Regular />}
+                      disabled={!splitWith && media.filter((m) => m.status === 'ok' && m.summary?.hasVideo).length < 2}
+                      onClick={toggleSplit}
+                      aria-pressed={splitWith !== null}
+                      data-testid="split-toggle"
+                    />
+                  </Tooltip>
+                }
+              />
+            )}
             {pageTab && (
               <div className={styles.page} data-testid="tab-page" data-tab={pageTab}>
                 {pageTab.startsWith('brief:') ? (
@@ -1172,7 +1243,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 )}
               </div>
             )}
-            <div className={styles.mainTop} style={pageTab ? { display: 'none' } : undefined}>
+            <div className={styles.panes} ref={panesRef} style={pageTab ? { display: 'none' } : undefined}>
+            <div className={mergeClasses(styles.focusPane, companion ? styles.focusPaneSplit : undefined)} style={{ order: splitSide === 'left' ? 2 : 0 }} data-testid="focus-pane" data-media={activeId ?? ''}>
+            <div className={styles.mainTop}>
               {project && active && timeline ? (
                 <Preview
                   item={active}
@@ -1237,11 +1310,12 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               )}
             </div>
             {project && (
-              <div className={styles.mainBottom} style={{ height: `min(${sizes.timeline}px, calc(100vh - 300px))`, ...(pageTab && { display: 'none' }) }}>
+              <div className={styles.mainBottom} style={{ height: timelineHeight }}>
                 <ResizeHandle edge="top" value={sizes.timeline} onChange={(v) => setSize('timeline', v)} onReset={() => resetSize('timeline')} label={t('layout.resizeTimeline')} />
                 {active && timeline ? (
                   <TimelineView
                     mediaId={active.ref.id}
+                    onAnchors={(v) => setAnchor(active.ref.id, v)}
                     timelineFile={timeline}
                     peaks={peaks}
                     frame={frame}
@@ -1297,6 +1371,30 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 )}
               </div>
             )}
+            </div>
+            {companion && (
+              <CompanionPane
+                key={companion.ref.id}
+                item={companion}
+                annotations={allAnnotations}
+                initialFrame={tabView.current.get(companion.ref.id)?.frame ?? 0}
+                timelineHeight={timelineHeight}
+                theme={settings.theme}
+                className={styles.companion}
+                onFocus={(f) => {
+                  companionFrame.current = f;
+                  selectTab(companion.ref.id);
+                }}
+                onClose={() => setSplitWith(null)}
+                onOpenAnnotation={openAnnotation}
+                onAnchors={(v) => setAnchor(companion.ref.id, v)}
+                onFrame={(f) => {
+                  companionFrame.current = f;
+                }}
+              />
+            )}
+            {companion && activeId && <SplitLinks container={panesRef} panes={[activeId, companion.ref.id]} anchors={anchors} annotations={allAnnotations} />}
+            </div>
           </main>
 
           {/* Without a project the welcome page takes the room, unless the engine needs explaining. */}
