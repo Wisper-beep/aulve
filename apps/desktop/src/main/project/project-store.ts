@@ -70,13 +70,35 @@ export async function writeManifest(dir: string, manifest: ProjectManifest): Pro
   await writeTextAtomic(join(dir, PROJECT_MANIFEST_FILE), toJsonText(checked));
 }
 
+/** What a folder already holds, before a project is created in it: visible entries and the media files at its top level. */
+export async function folderContents(dir: string, mediaExtensions: readonly string[]): Promise<{ isProject: boolean; visible: string[]; media: string[] }> {
+  const root = resolve(dir);
+  const isProject = await exists(join(root, PROJECT_MANIFEST_FILE));
+  let entries: import('node:fs').Dirent[] = [];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    // missing folder: nothing in it
+  }
+  const visible = entries.filter((e) => !e.name.startsWith('.')).map((e) => e.name);
+  const exts = new Set(mediaExtensions.map((x) => x.toLowerCase()));
+  const media = entries
+    .filter((e) => e.isFile() && !e.name.startsWith('.') && exts.has(e.name.split('.').pop()?.toLowerCase() ?? ''))
+    .map((e) => join(root, e.name))
+    .sort((a, b) => a.localeCompare(b));
+  return { isProject, visible, media };
+}
+
 /**
  * Create a project in `dir`. The folder may be missing or empty; hidden
  * entries such as `.git` are allowed so an existing empty repository works.
+ * With `allowExisting` (the person agreed, after seeing what is there) the
+ * folder may hold other files: Aulve only adds its own (aulve.json, its
+ * folders, a .gitignore when there is none) and never changes or moves theirs.
  */
 export async function createProject(
   dir: string,
-  options: { name?: string; appVersion?: string; now?: Date } = {},
+  options: { name?: string; appVersion?: string; now?: Date; allowExisting?: boolean } = {},
 ): Promise<OpenProject> {
   const root = resolve(dir);
   if (await exists(join(root, PROJECT_MANIFEST_FILE))) {
@@ -84,7 +106,7 @@ export async function createProject(
   }
   await mkdir(root, { recursive: true });
   const visible = (await readdir(root)).filter((name) => !name.startsWith('.'));
-  if (visible.length > 0) {
+  if (visible.length > 0 && !options.allowExisting) {
     throw new AulveError(
       'E_DIR_NOT_EMPTY',
       `The folder ${root} is not empty`,

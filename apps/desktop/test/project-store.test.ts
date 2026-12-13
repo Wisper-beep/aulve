@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createProject, openProject, renameWithRetry, writeManifest, writeTextAtomic } from '../src/main/project/project-store.js';
+import { createProject, folderContents, openProject, renameWithRetry, writeManifest, writeTextAtomic } from '../src/main/project/project-store.js';
 
 let base: string;
 
@@ -47,6 +47,31 @@ describe('project store', () => {
     const dir = join(base, 'repo');
     await mkdir(join(dir, '.git'), { recursive: true });
     await expect(createProject(dir)).resolves.toMatchObject({ manifest: { name: 'repo' } });
+  });
+
+  it('creates a project in a folder that holds files only when allowed, and leaves those files alone', async () => {
+    const dir = join(base, '我的 视频');
+    await mkdir(join(dir, 'media'), { recursive: true });
+    await writeFile(join(dir, '成片.MP4'), 'video');
+    await writeFile(join(dir, 'notes.txt'), 'mine');
+    await writeFile(join(dir, 'media', 'old.txt'), 'kept');
+    await writeFile(join(dir, '.gitignore'), 'my rules\n');
+    await writeFile(join(dir, '.hidden.mp4'), 'x');
+
+    const before = await folderContents(dir, ['mp4', 'mov']);
+    expect(before.isProject).toBe(false);
+    expect(before.visible.sort()).toEqual(['media', 'notes.txt', '成片.MP4'].sort());
+    expect(before.media).toEqual([join(dir, '成片.MP4')]);
+
+    expect(await codeOf(createProject(dir))).toBe('E_DIR_NOT_EMPTY');
+    const created = await createProject(dir, { allowExisting: true });
+    expect(created.manifest.name).toBe('我的 视频');
+    expect(await readFile(join(dir, 'notes.txt'), 'utf8')).toBe('mine');
+    expect(await readFile(join(dir, 'media', 'old.txt'), 'utf8')).toBe('kept');
+    expect(await readFile(join(dir, '.gitignore'), 'utf8')).toBe('my rules\n');
+    expect((await folderContents(dir, ['mp4'])).isProject).toBe(true);
+    expect(await codeOf(createProject(dir, { allowExisting: true }))).toBe('E_PROJECT_EXISTS');
+    expect((await folderContents(join(base, 'missing'), ['mp4'])).visible).toEqual([]);
   });
 
   it('refuses a non-empty folder and an existing project', async () => {

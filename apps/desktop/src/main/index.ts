@@ -71,7 +71,8 @@ function createWindow(theme: 'dark' | 'light'): BrowserWindow {
 async function main(): Promise<void> {
   await app.whenReady();
 
-  const settings = await SettingsStore.load(settingsFile(), app.getLocale());
+  // The smoke run reads the settings (engine paths) but keeps its throwaway project out of the recent list.
+  const settings = await SettingsStore.load(settingsFile(), app.getLocale(), { readOnly: smokeMode });
   const engineSettings = settings.get().engine;
   const engine = new EngineManager({
     engineDir: engineDir(),

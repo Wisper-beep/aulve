@@ -51,6 +51,17 @@ describe('settings', () => {
     expect(JSON.parse(await readFile(file, 'utf8')).theme).toBe('light');
   });
 
+  it('read-only (the smoke run): reads the file, keeps changes in memory, never writes', async () => {
+    const file = join(dir, 'settings.json');
+    const before = JSON.stringify({ theme: 'light', recentProjects: ['C:\mine'] });
+    await writeFile(file, before);
+    const store = await SettingsStore.load(file, 'en-US', { readOnly: true });
+    expect(store.get().recentProjects).toEqual(['C:\mine']);
+    await store.addRecent('C:\smoke');
+    expect(store.get().recentProjects).toEqual(['C:\smoke', 'C:\mine']);
+    expect(await readFile(file, 'utf8')).toBe(before);
+  });
+
   it('keeps valid MCP settings and repairs invalid ones', async () => {
     const file = join(dir, 'settings.json');
     await writeFile(file, JSON.stringify({ mcp: { enabled: false, port: 80 } }));

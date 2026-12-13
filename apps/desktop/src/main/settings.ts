@@ -39,11 +39,13 @@ export class SettingsStore {
   private constructor(
     private readonly file: string,
     initial: Settings,
+    /** Read the file but never write it (the smoke run must not touch the person's recent projects). */
+    private readonly readOnly = false,
   ) {
     this.settings = initial;
   }
 
-  static async load(file: string, locale: string): Promise<SettingsStore> {
+  static async load(file: string, locale: string, options: { readOnly?: boolean } = {}): Promise<SettingsStore> {
     const defaults: Settings = {
       language: defaultLanguage(locale),
       theme: 'dark',
@@ -68,7 +70,7 @@ export class SettingsStore {
     } catch {
       // first run or unreadable file: keep defaults
     }
-    return new SettingsStore(file, loaded);
+    return new SettingsStore(file, loaded, options.readOnly ?? false);
   }
 
   get(): Settings {
@@ -97,6 +99,7 @@ export class SettingsStore {
 
   private async replace(next: Settings): Promise<Settings> {
     this.settings = next;
+    if (this.readOnly) return this.get();
     await mkdir(dirname(this.file), { recursive: true });
     await writeTextAtomic(this.file, toJsonText(next));
     return this.get();

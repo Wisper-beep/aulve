@@ -1,5 +1,5 @@
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
@@ -19,7 +19,7 @@ import { type InterpretationStoreOptions, readInterpretation, syncInterpretation
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
 import { fetchIntoProject } from './project/media-fetch.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline, probeMedia } from './project/media-store.js';
-import { createProject, openProject } from './project/project-store.js';
+import { createProject, folderContents, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
 
 export interface AppContext {
@@ -162,6 +162,63 @@ function parseFetchOptions(input: unknown): FetchOptions {
   return { url, maxHeight, ...(proxy && { proxy }) };
 }
 
+/**
+ * New project in a folder the person picked. An existing project is offered for opening; a folder that
+ * already holds files is shown to them first (what Aulve adds, that theirs stay as they are) and its
+ * top-level media can be added in place, as links (nothing copied).
+ */
+async function createHere(ctx: AppContext, dir: string): Promise<Result<OpenProject> | null> {
+  const zh = ctx.settings.get().language === 'zh-CN';
+  const win = ctx.window();
+  const ask = (options: Electron.MessageBoxOptions) => (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  const found = await folderContents(dir, MEDIA_EXTENSIONS);
+  if (found.isProject) {
+    const r = await ask({
+      type: 'question',
+      buttons: zh ? ['打开这个项目', '取消'] : ['Open this project', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+      message: zh ? '这个文件夹已经是 Aulve 项目' : 'This folder is already an Aulve project',
+      detail: dir,
+    });
+    return r.response === 0 ? openAndRemember(ctx, dir) : null;
+  }
+  if (found.visible.length === 0) return createAndRemember(ctx, dir);
+
+  const shown = found.media.slice(0, 8).map((p) => `  ${basename(p)}`);
+  if (found.media.length > shown.length) shown.push(zh ? `  …另有 ${found.media.length - shown.length} 个` : `  …and ${found.media.length - shown.length} more`);
+  const detail = zh
+    ? [
+        `里面已有 ${found.visible.length} 项${found.media.length ? `，其中 ${found.media.length} 个音视频文件：` : '。'}`,
+        ...shown,
+        '',
+        'Aulve 只会新增自己的文件：aulve.json、media、briefs、annotations、analysis 等文件夹，没有 .gitignore 时再加一个。已有的文件不会被改动或移动。',
+      ].join('\n')
+    : [
+        `It holds ${found.visible.length} item(s)${found.media.length ? `, ${found.media.length} of them audio or video:` : '.'}`,
+        ...shown,
+        '',
+        'Aulve only adds its own files: aulve.json, folders such as media, briefs, annotations and analysis, and a .gitignore if there is none. Your files are not changed or moved.',
+      ].join('\n');
+  const r = await ask({
+    type: 'question',
+    buttons: zh ? ['在这里新建项目', '取消'] : ['Create the project here', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1,
+    message: zh ? '这个文件夹不是空的' : 'This folder is not empty',
+    detail,
+    ...(found.media.length > 0 && {
+      checkboxLabel: zh ? `把这 ${found.media.length} 个音视频加入项目（原地引用，不复制）` : `Add these ${found.media.length} file(s) to the project (in place, not copied)`,
+      checkboxChecked: true,
+    }),
+  });
+  if (r.response !== 0) return null;
+  const created = await createAndRemember(ctx, dir, { allowExisting: true });
+  // Probing can take a while; the media list fills in when it is done (the window hears of the change).
+  if (created.ok && r.checkboxChecked && found.media.length > 0) void importAndNotify(ctx, found.media, 'link');
+  return created;
+}
+
 function requireProject(ctx: AppContext): OpenProject {
   if (!ctx.currentProject) throw new AulveError('E_NO_PROJECT', 'No project is open', 'Create or open a project first.');
   return ctx.currentProject;
@@ -177,8 +234,8 @@ export async function openAndRemember(ctx: AppContext, dir: string): Promise<Res
   return result;
 }
 
-export async function createAndRemember(ctx: AppContext, dir: string): Promise<Result<OpenProject>> {
-  const result = await asResult(() => createProject(dir, { appVersion: app.getVersion() }));
+export async function createAndRemember(ctx: AppContext, dir: string, options: { allowExisting?: boolean } = {}): Promise<Result<OpenProject>> {
+  const result = await asResult(() => createProject(dir, { appVersion: app.getVersion(), ...options }));
   if (result.ok) {
     setCurrentProject(ctx, result.value);
     ctx.diag?.ui('project.create', undefined, { dir: result.value.dir });
@@ -280,13 +337,13 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.projectCreateInteractive, async () => {
     const win = ctx.window();
     const options: Electron.OpenDialogOptions = {
-      title: ctx.settings.get().language === 'zh-CN' ? '选择一个空文件夹作为新项目' : 'Choose an empty folder for the new project',
+      title: ctx.settings.get().language === 'zh-CN' ? '选择新项目的文件夹' : 'Choose a folder for the new project',
       properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
     };
     const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     const dir = picked.filePaths[0];
     if (picked.canceled || !dir) return null;
-    return createAndRemember(ctx, dir);
+    return createHere(ctx, dir);
   });
 
   handle(IPC.projectOpenInteractive, async () => {
