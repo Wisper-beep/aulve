@@ -7,7 +7,7 @@
 import { Menu, MenuDivider, MenuGroup, MenuGroupHeader, MenuItem, MenuItemCheckbox, MenuList, MenuPopover, MenuTrigger, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ArrowImport20Regular, Dismiss20Regular, Folder20Regular, FolderAdd20Regular, FolderOpen20Regular, Link20Regular, LocalLanguage20Regular, SignOut20Regular, WeatherMoon20Regular, WeatherSunny20Regular } from '@fluentui/react-icons';
 import { type ReactNode, useEffect, useState } from 'react';
-import type { ImportMode, OpenProject, Result, Settings } from '../../../shared/api';
+import type { ImportMode, OpenProject, Result, Settings, SidePanel } from '../../../shared/api';
 import { type MessageKey, useI18n } from '../i18n';
 import { HelpMenu } from './Diagnostics';
 
@@ -65,8 +65,8 @@ export interface TitleBarProps {
   onImportUrl: () => void;
   /** Close the tab on screen, if any. */
   onCloseTab: (() => void) | null;
-  panel: 'media' | 'briefs' | null;
-  onPanel: (panel: 'media' | 'briefs') => void;
+  panel: SidePanel | null;
+  onPanel: (panel: SidePanel) => void;
   onToggleTheme: () => void;
   onToggleLanguage: () => void;
 }
@@ -177,6 +177,9 @@ export function TitleBar(p: TitleBarProps) {
             <MenuList>
               <MenuItem disabled={!p.project} onClick={() => p.onPanel('media')} data-testid="menubar-view-files">
                 {t('nav.files')}
+              </MenuItem>
+              <MenuItem disabled={!p.project} onClick={() => p.onPanel('annotations')} data-testid="menubar-view-annotations">
+                {t('nav.annotations')}
               </MenuItem>
               <MenuItem disabled={!p.project} onClick={() => p.onPanel('briefs')}>
                 {t('nav.briefs')}

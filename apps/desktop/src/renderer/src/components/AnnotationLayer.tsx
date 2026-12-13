@@ -27,6 +27,8 @@ export interface AnnotationLayerProps {
   onSelect: (id: string | null) => void;
   onCreate: (kind: DrawKind, geometry: Geometry) => void;
   onGeometry: (id: string, geometry: Geometry) => void;
+  /** After a jump to an annotation: its shape gets a ring that spreads once (n restarts it). */
+  ping?: { id: string; n: number } | null;
 }
 
 type Pt = [number, number];
@@ -71,7 +73,7 @@ function sameGeometry(a: Geometry, b: Geometry): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function AnnotationLayer({ rect, items, selectedId, tool, interactive, onSelect, onCreate, onGeometry }: AnnotationLayerProps) {
+export function AnnotationLayer({ rect, items, selectedId, tool, interactive, onSelect, onCreate, onGeometry, ping }: AnnotationLayerProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const W = rect.width;
@@ -224,6 +226,36 @@ export function AnnotationLayer({ rect, items, selectedId, tool, interactive, on
     );
   };
 
+  /** A rounded box around the shape's bounds that grows and fades once. */
+  const renderPing = (g: Geometry | undefined, n: number) => {
+    if (!g) return null;
+    let box: [number, number, number, number] | null = null;
+    if (g.w !== undefined && g.h !== undefined) box = [(g.x ?? 0) * W, (g.y ?? 0) * H, g.w * W, g.h * H];
+    else if (g.points && g.points.length > 0) {
+      const xs = g.points.map((q) => q[0] * W);
+      const ys = g.points.map((q) => q[1] * H);
+      box = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+    } else if (g.x !== undefined && g.y !== undefined) box = [g.x * W - 8, g.y * H - 8, 16, 16];
+    if (!box) return null;
+    const pad = 6;
+    return (
+      <rect
+        key={`ping-${n}`}
+        className="aulve-ping-svg"
+        data-testid="ann-ping"
+        x={box[0] - pad}
+        y={box[1] - pad}
+        width={box[2] + 2 * pad}
+        height={box[3] + 2 * pad}
+        rx={6}
+        fill="none"
+        stroke="#ffffff"
+        strokeWidth={2}
+        style={{ pointerEvents: 'none' }}
+      />
+    );
+  };
+
   let draft: ReactNode = null;
   if (drag?.mode === 'draw' && drag.kind !== 'point') {
     const p0 = drag.points[0] as Pt;
@@ -283,6 +315,7 @@ export function AnnotationLayer({ rect, items, selectedId, tool, interactive, on
         });
       })}
       {draft}
+      {ping && renderPing(items.find((i) => i.a.id === ping.id)?.a.geometry, ping.n)}
     </svg>
   );
 }

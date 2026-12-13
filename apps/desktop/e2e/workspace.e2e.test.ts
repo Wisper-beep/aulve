@@ -2,7 +2,7 @@
  * End-to-end: the workspace (docs/01-DESIGN.md section 18). Media open in tabs that remember where
  * they were left; tabs close with their cross and Ctrl+W; the file tree lists the project folder,
  * opens project media in a tab and adds a loose video in place on a double click; "Reduce motion"
- * in the View menu marks the page; the top bar has the logo and a menu bar.
+ * in the View menu marks the page; the annotations view lists, filters and jumps to annotations; the top bar has the logo and a menu bar.
  */
 import { copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -79,6 +79,50 @@ describe.skipIf(!canRunE2e)('workspace e2e (needs uv and a build)', () => {
     await waitFor('m3 open', activeTab, (id) => id === 'm3');
     await page.waitForTimeout(300);
     await page.screenshot({ path: shot('workspace-tree') });
+  });
+
+  it('lists the annotations of all media; filters them; a click opens the media at the annotation with its range and a ring', async () => {
+    const add = (input: unknown) => session.api((api, arg) => api.annotations.add(arg as never), input);
+    for (const input of [
+      { media: 'm1', kind: 'region', at: '01s00f', geometry: { x: 0.1, y: 0.1, w: 0.3, h: 0.3 }, mark: 'keep', tags: ['logo'], text: 'Logo 别动' },
+      { media: 'm1', kind: 'range', at: '02s00f..02s10f', mark: 'change', text: '这里推近' },
+      { media: 'm2', kind: 'region', at: '00s20f..01s05f', geometry: { x: 0.5, y: 0.4, w: 0.3, h: 0.3 }, tags: ['logo'], text: '参考的转场' },
+    ]) {
+      const r = await add(input);
+      if (!(r as { ok: boolean }).ok) throw new Error(`annotation failed: ${JSON.stringify(r)}`);
+    }
+    await h.selectMedia('m1');
+    await page.getByTestId('nav-annotations').click();
+    const items = page.getByTestId('annview-item');
+    await waitFor('three annotations', () => items.count(), (n) => n === 3);
+    expect(await page.getByTestId('annview-group').evaluateAll((els) => els.map((e) => e.getAttribute('data-media')))).toEqual(['m1', 'm2']);
+
+    // Search by text, then filter by a tag across media.
+    await page.getByTestId('annview-search').fill('推近');
+    await waitFor('search', () => items.count(), (n) => n === 1);
+    await page.getByTestId('annview-search').fill('');
+    await waitFor('search cleared', () => items.count(), (n) => n === 3);
+    await page.getByTestId('annview-tag').first().click();
+    await waitFor('tag filter', () => items.evaluateAll((els) => els.map((e) => e.getAttribute('data-media')).join()), (v) => v === 'm1,m2');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: shot('workspace-annotations') });
+
+    // A click on m2's annotation while m1 is on screen: m2's tab, its first frame, its range, a ring.
+    await items.filter({ hasText: '参考的转场' }).click();
+    await waitFor('m2 on screen', () => page.locator('[data-testid="preview"]').getAttribute('data-media'), (m) => m === 'm2');
+    await h.expectFrame(20);
+    expect(await activeTab()).toBe('m2');
+    await waitFor('range selected', () => page.getByTestId('timeline').getAttribute('data-selection'), (v) => v === '20-35');
+    await page.getByTestId('ann-ping').waitFor({ state: 'attached' });
+    await page.waitForTimeout(120);
+    await page.screenshot({ path: shot('workspace-annotation-jump') });
+
+    // And back to m1's region at 01s00f.
+    await page.getByTestId('annview-tag-filter').click();
+    await items.filter({ hasText: 'Logo 别动' }).click();
+    await waitFor('m1 on screen', () => page.locator('[data-testid="preview"]').getAttribute('data-media'), (m) => m === 'm1');
+    await h.expectFrame(30);
+    await page.getByTestId('nav-media').click();
   });
 
   it('one top bar: logo and menus, no app name; "Reduce motion" in the View menu marks the page and is kept', async () => {

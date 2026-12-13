@@ -85,7 +85,7 @@ export interface UiState {
   selectedAnnotation: string | null;
   /** The brief open in the briefs panel. */
   activeBrief: string | null;
-  panel: 'media' | 'briefs' | null;
+  panel: SidePanel | null;
   playing: boolean;
 }
 
@@ -379,6 +379,9 @@ export interface MediaPeaks {
 }
 
 /** A frame range on one media, both ends included. */
+/** What the left side bar shows (the activity bar picks it). */
+export type SidePanel = 'media' | 'annotations' | 'briefs';
+
 export interface Selection {
   mediaId: string;
   start: number;

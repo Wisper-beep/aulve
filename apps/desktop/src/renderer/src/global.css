@@ -99,6 +99,24 @@ code,
   }
 }
 
+/* The same on a shape over the frame (SVG has no box-shadow): the outline grows from its centre and fades. */
+.aulve-ping-svg {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: aulve-ping-svg 650ms var(--aulve-ease) 1;
+}
+@keyframes aulve-ping-svg {
+  from {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
 html[data-motion='reduced'] *,
 html[data-motion='reduced'] *::before,
 html[data-motion='reduced'] *::after {

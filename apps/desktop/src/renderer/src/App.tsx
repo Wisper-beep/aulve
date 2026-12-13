@@ -37,6 +37,7 @@ import {
   Folder20Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
+  NoteEdit20Regular,
   Video20Regular,
 } from '@fluentui/react-icons';
 import { type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -74,6 +75,7 @@ import type {
   AudioResult,
   ScanResult,
   Selection,
+  SidePanel,
   SyncResult,
   Settings,
   UiState,
@@ -88,6 +90,7 @@ import { type DrawKind, type ResolvedAnnotation, TOOL_KEYS, type Tool, addressFo
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { AnnotationPanel } from './components/AnnotationPanel';
 import { Inspector, isEngineBusy } from './components/Inspector';
+import { AnnotationsView } from './components/AnnotationsView';
 import { FileTree } from './components/FileTree';
 import { MediaPanel } from './components/MediaPanel';
 import { TabBar } from './components/TabBar';
@@ -161,7 +164,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [tabs, setTabs] = useState<string[]>([]);
   const tabView = useRef(new Map<string, { frame: number; selection: Selection | null }>());
   /** Side panel: media list or briefs list. */
-  const [panel, setPanel] = useState<'media' | 'briefs' | null>('media');
+  const [panel, setPanel] = useState<SidePanel | null>('media');
+  const [ping, setPing] = useState<{ id: string; n: number } | null>(null);
   const [briefs, setBriefs] = useState<BriefListing>({ briefs: [], problems: [] });
   /** Briefs waiting for the person to look at the agent's interpretation. */
   const awaiting = briefs.briefs.filter((b) => b.status === 'interpreted').length;
@@ -414,13 +418,22 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     [reloadInterp],
   );
   const openInterp = interp && activeBrief && interp.briefId === activeBrief.id ? interp : null;
-  // The brief view lists annotations of any media.
+  // Annotations of every media: the annotations view, the brief view and the file tree use them.
+  // Reloaded when a file changes and when the active media's list changes in the window.
   useEffect(() => {
-    if (!project || panel !== 'briefs') return;
-    const load = () => void api.annotations.list().then((r) => r.ok && setAllAnnotations(r.value));
+    if (!project) {
+      setAllAnnotations([]);
+      return;
+    }
+    let live = true;
+    const load = () => void api.annotations.list().then((r) => live && r.ok && setAllAnnotations(r.value));
     load();
-    return api.annotations.onChanged(load);
-  }, [project?.dir, panel, briefs]); // eslint-disable-line react-hooks/exhaustive-deps
+    const off = api.annotations.onChanged(load);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [project?.dir, briefs, annotations]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Annotations of the active media, reloaded whenever its file changes.
   const reloadAnnotations = useCallback(
@@ -685,15 +698,24 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   // Going to something on another media waits until that media's timeline has loaded
   // (switching media resets the frame and the selected annotation).
   const pendingGo = useRef<{ media: string; frame?: number; annotation?: string; selection?: Selection | null } | null>(null);
-  const applyGo = (g: { frame?: number; annotation?: string; selection?: Selection | null }, count: number) => {
+  const applyGo = (g: { frame?: number; annotation?: string; selection?: Selection | null; jump?: boolean }, count: number) => {
     if (g.annotation) setSelectedAnn(g.annotation);
+    // A jump to an annotation: its first frame, its range selected, and a ring on its shape.
+    if (g.jump && g.annotation && frameTimeline && activeId) {
+      const a = allAnnotations.find((x) => x.id === g.annotation) ?? annotations.find((x) => x.id === g.annotation);
+      const r = a ? resolveAnnotations([a], activeId, frameTimeline)[0] : undefined;
+      if (r && r.start >= 0) {
+        g = { ...g, frame: r.start, selection: r.end > r.start ? { mediaId: activeId, start: r.start, end: r.end } : g.selection };
+        setPing((p) => ({ id: r.a.id, n: (p?.n ?? 0) + 1 }));
+      }
+    }
     if (g.selection !== undefined) setSelection(g.selection);
     if (g.frame !== undefined) {
       setPlaying(false);
       setFrame(Math.min(Math.max(g.frame, 0), count - 1));
     }
   };
-  const goTo = (g: { media: string; frame?: number; annotation?: string }) => {
+  const goTo = (g: { media: string; frame?: number; annotation?: string; jump?: boolean }) => {
     if (g.media === activeId && frameTimeline) return applyGo(g, frameTimeline.count);
     pendingGo.current = g;
     if (g.media !== activeId) setActiveId(g.media);
@@ -706,7 +728,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       applyGo(g, frameTimeline.count);
     }
   }, [timelineReady, frameTimeline, activeId]); // eslint-disable-line react-hooks/exhaustive-deps
-  const openAnnotation = (a: Annotation) => goTo({ media: a.media, annotation: a.id });
+  const openAnnotation = (a: Annotation) => goTo({ media: a.media, annotation: a.id, jump: true });
 
   /** Timed interpretation elements on the media on screen, while the brief is open. */
   const interpMarks = useMemo<InterpMark[]>(() => {
@@ -944,6 +966,14 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               testId="nav-media"
             />
             <NavButton
+              icon={<NoteEdit20Regular />}
+              label={t('nav.annotations')}
+              active={panel === 'annotations' && project !== null}
+              disabled={!project}
+              onClick={() => setPanel((p) => (p === 'annotations' ? null : 'annotations'))}
+              testId="nav-annotations"
+            />
+            <NavButton
               icon={<DocumentText20Regular />}
               label={awaiting > 0 ? `${t('nav.briefs')} · ${t('nav.awaiting', { n: String(awaiting) })}` : t('nav.briefs')}
               active={panel === 'briefs' && project !== null}
@@ -981,6 +1011,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     }
                   />
                 </>
+              ) : panel === 'annotations' ? (
+                <AnnotationsView annotations={allAnnotations} media={media} selectedId={selectedAnn} onOpen={openAnnotation} />
               ) : (
                 <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
               )}
@@ -1027,6 +1059,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       onSelect={setSelectedAnn}
                       onCreate={onDraw}
                       onGeometry={(id, geometry) => void patchAnnotation(id, { geometry })}
+                      ping={ping}
                     />
                   )}
                 />
