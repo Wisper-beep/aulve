@@ -104,6 +104,17 @@ async function main(): Promise<void> {
       const id = powerSaveBlocker.start('prevent-app-suspension');
       return () => powerSaveBlocker.stop(id);
     },
+    // The sync report of a finished render: an engine task like any analysis, waited for here.
+    analyzeFile: async (args, signal) => {
+      const task = await tasks.startFile({ kind: args.kind, path: args.path, outDir: args.outDir, meta: { ...args.meta, source: 'app' } });
+      const stop = () => void tasks.cancel(task.taskId).catch(() => undefined);
+      signal.addEventListener('abort', stop);
+      try {
+        return await tasks.wait(task.taskId, 60 * 60_000, signal);
+      } finally {
+        signal.removeEventListener('abort', stop);
+      }
+    },
   });
   const ctx: AppContext = { settings, engine, tasks, renders, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
   // The run log and the activity history (docs/01-DESIGN.md section 8.5); not in the smoke run.

@@ -99,6 +99,13 @@ def main(argv: list[str] | None = None) -> int:
     join.add_argument("--fps", required=True)
     join.add_argument("--parts", nargs="+", required=True)
     join.add_argument("--frames", type=int, nargs="+", required=True, help="expected frames of each part")
+    mixer = sub.add_parser("mix", help="mix a piece's sounds and mux them with its rendered video (prints JSON lines)")
+    mixer.add_argument("--spec", required=True, help="JSON file: tracks, pieceSeconds, window, loudness")
+    mixer.add_argument("--video", required=True, help="the rendered video without sound")
+    mixer.add_argument("--out", required=True)
+    checker = sub.add_parser("check", help="check a finished render: black or empty frames, loudness, sound start")
+    checker.add_argument("--path", required=True)
+    checker.add_argument("--alpha", action="store_true", help="the render has a transparent background")
 
     args = parser.parse_args(argv)
 
@@ -132,6 +139,14 @@ def main(argv: list[str] | None = None) -> int:
         from .encode import cli_encode
 
         return cli_encode(args, sys.stdin.buffer, lambda line: print(line, flush=True))
+    if args.command == "mix":
+        from .mix import cli_mix
+
+        return cli_mix(args, lambda line: print(line, flush=True))
+    if args.command == "check":
+        from .mix import cli_check
+
+        return cli_check(args, lambda line: print(line, flush=True))
     if args.command == "join":
         from .encode import cli_join
 

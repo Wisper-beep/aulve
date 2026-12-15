@@ -4,7 +4,8 @@
  * drawing busy, is rendered by the app and decoded by the engine's PyAV: every frame of the file
  * must carry its own number (no frame repeated, skipped or late), the colours must be right, a
  * transparent render must keep its alpha, and a cancelled render must go on from its finished
- * segments.
+ * segments. A sound added in the panel is mixed in where it was placed, the checks report on the
+ * file, and the file can be added to the media with the analyses its checks made.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -85,6 +86,49 @@ with av.open(path) as c:
                 out["alphaCell"] = round(float(a[8:24, 8:24, 3].mean()), 1)
 print(json.dumps(out))
 `;
+/** Times (s) of the loud clicks in a file's sound, decoded by PyAV. */
+const CLICKS = `
+import json, sys, av, numpy as np
+with av.open(sys.argv[1]) as c:
+    r = av.AudioResampler(format="flt", layout="mono", rate=48000)
+    parts = []
+    for f in c.decode(c.streams.audio[0]):
+        parts += [o.to_ndarray().reshape(-1) for o in r.resample(f)]
+    parts += [o.to_ndarray().reshape(-1) for o in r.resample(None)]
+x = np.abs(np.concatenate(parts))
+loud = np.flatnonzero(x > 0.5 * x.max())
+starts = [int(loud[0])] + [int(b) for a, b in zip(loud[:-1], loud[1:]) if b - a > 4800]
+print(json.dumps({"clicks": [round(i / 48000, 4) for i in starts], "seconds": round(len(x) / 48000, 4)}))
+`;
+const clicksIn = (file: string) =>
+  JSON.parse(execFileSync(engine.uv!, ['run', '--project', engine.dir, 'python', '-I', '-c', CLICKS, file], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim()) as { clicks: number[]; seconds: number };
+
+/** A mono 48 kHz WAV: a quiet tone with short loud clicks at the given seconds. */
+function clickWav(seconds: number, clicks: number[]): Buffer {
+  const rate = 48000;
+  const n = Math.round(seconds * rate);
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) {
+    const click = clicks.some((c) => i >= Math.round(c * rate) && i < Math.round(c * rate) + 48);
+    const v = click ? 0.9 : 0.1 * Math.sin((2 * Math.PI * 330 * i) / rate);
+    data.writeInt16LE(Math.round(v * 32767), i * 2);
+  }
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVEfmt ', 8);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
 const check = (file: string, alpha = false) =>
   JSON.parse(execFileSync(engine.uv!, ['run', '--project', engine.dir, 'python', '-I', '-c', CHECK, file, alpha ? '1' : '0'], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim()) as {
     marks: number[];
@@ -194,5 +238,65 @@ describe.skipIf(!canRunE2e)('render e2e (needs uv and a build)', () => {
     expect(record.frames).toBe(150);
     expect(record.reusedSegments).toBeGreaterThanOrEqual(1);
     expect(check(file).marks).toEqual([...Array(150).keys()]);
+  });
+
+  it('mixes a sound placed in the panel, checks the file and adds it to the media with its analyses', async () => {
+    const params = join(session.projectDir, 'templates', 'marks', 'params.json');
+    await writeFile(params, JSON.stringify({ schema: 'aulve.params/1', values: { boxes: 40 } }));
+    await waitFor('short piece', () => page.getByTestId('format-duration').inputValue(), (v) => v === String(FRAMES));
+    // Clicks at 0.25 s and 1.0 s of the file.
+    const wav = join(session.clips, '咔哒 声.wav');
+    await writeFile(wav, clickWav(3, [0.25, 1.0]));
+    const imported = await session.api((a, p) => a.media.importFiles([p as string], 'link'), wav);
+    expect(imported.ok && imported.value.added[0]?.ref.id).toBe('m1');
+
+    // Add it in the panel and start it at frame 15 (0.5 s): the clicks land at 0.75 s and 1.5 s.
+    await page.getByTestId('audio-add').click();
+    await page.getByRole('option', { name: /^m1 · / }).click();
+    await page.getByTestId('audio-track-0').waitFor();
+    await page.getByTestId('param-audio-0-at').fill('15');
+    await page.getByTestId('param-audio-0-at').press('Enter');
+    await waitFor('sound saved', async () => JSON.parse(await readFile(params, 'utf8')).audio?.tracks?.[0], (t) => t?.media === 'm1' && t.at === 15);
+
+    const file = await renderWith('h264', false);
+    const sound = clicksIn(file);
+    expect(sound.clicks).toHaveLength(2);
+    expect(Math.abs(sound.clicks[0]! - 0.75)).toBeLessThanOrEqual(0.002);
+    expect(Math.abs(sound.clicks[1]! - 1.5)).toBeLessThanOrEqual(0.002);
+    expect(Math.abs(sound.seconds - FRAMES / 30)).toBeLessThanOrEqual(0.025);
+    expect(check(file).marks).toEqual([...Array(FRAMES).keys()]);
+
+    const record = JSON.parse(await readFile(`${file}.render.json`, 'utf8')) as {
+      audio: { tracks: Array<{ media: string; at: number }>; normalized: { reached: boolean } };
+      checks: { frameRuns: unknown[]; sound: { integrated: number; truePeakDb: number; startOffsetMs: number }; sync?: { result?: string }; warnings: Array<{ code: string }> };
+    };
+    expect(record.audio.tracks[0]).toMatchObject({ media: 'm1', at: 15 });
+    expect(record.audio.normalized.reached).toBe(true);
+    expect(Math.abs(record.checks.sound.integrated - -14)).toBeLessThanOrEqual(0.7);
+    expect(record.checks.sound.truePeakDb).toBeLessThanOrEqual(-0.7);
+    expect(Math.abs(record.checks.sound.startOffsetMs)).toBeLessThanOrEqual(1);
+    expect(record.checks.frameRuns).toEqual([]);
+    expect(record.checks.warnings).toEqual([]);
+    expect(record.checks.sync?.result).toMatch(/^renders\/\.checks\/marks-[^/]+\.mp4\/.+\/sync\./);
+
+    // The result panel: the checks, then "add to media", which brings the analyses along.
+    await page.getByTestId('render-result').click();
+    await page.getByTestId('render-checks').waitFor();
+    expect(await page.getByTestId('render-checks').locator('[data-check="ok"]').count()).toBe(1);
+    expect(await page.getByTestId('render-checks').locator('[data-check="sound"]').textContent()).toContain('LUFS');
+    await page.screenshot({ path: join(outDir, 'render-checks.png') });
+    await page.getByTestId('render-add-media').click();
+    // Shown at once, as an import is; back on the piece, its panel says where it went.
+    await waitFor('the render opened as media', () => page.getByTestId('tab-m2').getAttribute('aria-selected'), (v) => v === 'true');
+    await page.getByTestId('tab-piece:marks').click();
+    await page.getByTestId('render-result').click();
+    expect(await page.getByTestId('render-in-media').getAttribute('data-media')).toBe('m2');
+    const adopted = (await readdir(join(session.projectDir, 'analysis', 'm2'), { recursive: true })).map((n) => n.split(/[\\/]/).pop()!);
+    expect(adopted.some((n) => n.startsWith('sync.'))).toBe(true);
+    expect(adopted.some((n) => n.startsWith('scan.'))).toBe(true);
+    // The engine takes the adopted results as its own: asking for the sync report gives it from the cache.
+    const sync = await session.api((a) => a.analysis.start({ media: 'm2', kind: 'sync' }));
+    expect(sync.ok && sync.value.cached).toBe(true);
+    await page.keyboard.press('Escape');
   });
 });

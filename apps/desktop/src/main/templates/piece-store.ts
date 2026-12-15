@@ -13,6 +13,8 @@ import {
   PARAMS_SCHEMA_ID,
   type ParamsFile,
   ParamsFileSchema,
+  type PieceAudio,
+  PieceAudioSchema,
   PieceFormatSchema,
   PieceIdSchema,
   TEMPLATE_FILE,
@@ -87,7 +89,8 @@ export async function readPiece(project: OpenProject, id: string): Promise<Piece
       format: resolved.format,
       params: manifest.params,
       values: resolved.values,
-      issues: [...issues, ...resolved.issues],
+      audio: resolved.audio,
+      issues: [...issues, ...resolved.issues, ...missingAudioMedia(project, resolved.audio)],
     };
   } catch (e) {
     const err = e instanceof AulveError ? e : new AulveError('E_TEMPLATE_INVALID', (e as Error).message);
@@ -149,6 +152,15 @@ export function setPieceParams(project: OpenProject, id: string, patch: PiecePar
     }
     const format = PieceFormatSchema.partial().safeParse(patch.format ?? {});
     if (!format.success) problems.push(`format: ${describeIssues(format.error)}`);
+    const audio = patch.audio === undefined ? undefined : PieceAudioSchema.safeParse(patch.audio);
+    if (audio && !audio.success) problems.push(`audio: ${describeIssues(audio.error)}`);
+    // A sound whose media was removed later stays editable (the render names it); a new one must exist.
+    else if (audio?.success) {
+      const had = new Set((piece.audio?.tracks ?? []).map((t) => t.media));
+      audio.data.tracks.forEach((t, i) => {
+        if (!had.has(t.media) && !project.manifest.media.some((m) => m.id === t.media)) problems.push(`audio: sound ${i + 1}: no media "${t.media}" in this project`);
+      });
+    }
     if (problems.length > 0) {
       throw new AulveError('E_PARAM_INVALID', problems.join('; '), 'aulve_get_template_schema lists each parameter with its type and range.');
     }
@@ -161,9 +173,15 @@ export function setPieceParams(project: OpenProject, id: string, patch: PiecePar
     const next: ParamsFile = { ...current, schema: PARAMS_SCHEMA_ID, values };
     const nextFormat = { ...(current.format ?? {}), ...(format.data ?? {}) };
     if (Object.keys(nextFormat).length > 0) next.format = nextFormat;
+    if (audio?.success) next.audio = audio.data;
     await writeTextAtomic(join(dir, PARAMS_FILE), toJsonText(next));
     return readPiece(project, id);
   });
+}
+
+/** Sounds whose media is not in the project (removed, or a wrong id). */
+function missingAudioMedia(project: OpenProject, audio: PieceAudio): string[] {
+  return audio.tracks.flatMap((t, i) => (project.manifest.media.some((m) => m.id === t.media) ? [] : [`audio: sound ${i + 1}: no media "${t.media}" in this project`]));
 }
 
 /** Templates that come with Aulve. */

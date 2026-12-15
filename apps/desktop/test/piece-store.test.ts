@@ -85,6 +85,29 @@ describe('piece store', () => {
     expect(await codeOf(setPieceParams(project, 'missing', { values: {} }))).toBe('E_PIECE_NOT_FOUND');
   });
 
+  it('keeps the sounds in params.json, checked; a sound of removed media stays editable', async () => {
+    await createPiece(project, BUILTIN, 'starter');
+    project.manifest.media.push({ id: 'm1', path: 'media/song.wav' });
+    const p = await setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1', at: 30 }], loudness: { target: -16 } } });
+    expect(p.audio).toEqual({ tracks: [{ media: 'm1', at: 30, from: 0, gainDb: 0, fadeIn: 0, fadeOut: 0, muted: false }], loudness: { normalize: true, target: -16 } });
+    expect((await paramsOf('starter')).audio).toEqual(p.audio);
+    // Values alone leave the sounds as they are.
+    await setPieceParams(project, 'starter', { values: { title: 'x' } });
+    expect((await paramsOf('starter')).audio).toEqual(p.audio);
+
+    // A new sound must use media of the project; a bad sound writes nothing.
+    expect(await codeOf(setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1' }, { media: 'm9' }] } }))).toBe('E_PARAM_INVALID');
+    expect(await codeOf(setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1', gainDb: 99 }] } }))).toBe('E_PARAM_INVALID');
+    expect((await paramsOf('starter')).audio).toEqual(p.audio);
+
+    // Its media removed: the piece says so, and the sound can still be changed or removed.
+    project.manifest.media.length = 0;
+    expect((await readPiece(project, 'starter')).issues).toEqual(['audio: sound 1: no media "m1" in this project']);
+    const quieter = await setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1', at: 30, gainDb: -6 }] } });
+    expect(quieter.audio!.tracks[0]!.gainDb).toBe(-6);
+    expect((await setPieceParams(project, 'starter', { audio: { tracks: [] } })).issues).toEqual([]);
+  });
+
   it('reports broken pieces without failing the list', async () => {
     await createPiece(project, BUILTIN, 'starter');
     const dir = join(project.dir, 'templates');

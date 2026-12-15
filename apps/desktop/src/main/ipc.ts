@@ -142,7 +142,8 @@ function sanitizePatch(patch: unknown): PieceParamsPatch {
   const values = obj(p.values);
   const format = obj(p.format);
   const reset = Array.isArray(p.reset) ? p.reset.filter((k): k is string => typeof k === 'string') : undefined;
-  return { ...(values && { values }), ...(format && { format }), ...(reset && { reset }) };
+  const audio = obj(p.audio); // checked against its schema by setPieceParams
+  return { ...(values && { values }), ...(format && { format }), ...(reset && { reset }), ...(audio && { audio }) };
 }
 
 async function asResult<T>(work: () => Promise<T>): Promise<Result<T>> {
@@ -598,7 +599,7 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.piecesSetParams, async (_e, id: string, patch: PieceParamsPatch) => {
     const result = await asResult(() => setPieceParams(requireProject(ctx), String(id), sanitizePatch(patch)));
     if (result.ok) {
-      ctx.diag?.ui('piece.params', { piece: result.value.id }, { detail: { keys: [...Object.keys(patch?.values ?? {}), ...(patch?.reset ?? [])].slice(0, 20), format: patch?.format !== undefined } });
+      ctx.diag?.ui('piece.params', { piece: result.value.id }, { detail: { keys: [...Object.keys(patch?.values ?? {}), ...(patch?.reset ?? [])].slice(0, 20), format: patch?.format !== undefined, audio: patch?.audio !== undefined } });
     }
     return result;
   });

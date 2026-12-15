@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RenderRecord } from '@aulve/core';
 import { createProject } from '../src/main/project/project-store.js';
@@ -56,6 +56,9 @@ function taskList() {
 function fakes() {
   const opened: CaptureRequest[] = [];
   const drawn: number[] = [];
+  const mixes: Array<Record<string, unknown>> = [];
+  const checked: Array<{ path: string; alpha: boolean }> = [];
+  let mixLoudness = -14;
   let hold: { at: number; reached: () => void; gate: Promise<void> } | null = null;
   let open: () => void = () => undefined;
   const holdAt = (at: number) =>
@@ -86,6 +89,28 @@ function fakes() {
       const parts = await Promise.all(args.parts.map((p) => readFile(p)));
       await writeFile(args.out, Buffer.concat(parts));
     },
+    // The mixed file is the picture, "#", and the spec it was mixed from.
+    async mix(args) {
+      const spec = JSON.parse(await readFile(args.spec, 'utf8')) as { tracks: unknown[]; window: [number, number]; loudness: { normalize: boolean } };
+      mixes.push(spec);
+      await writeFile(args.out, Buffer.concat([await readFile(args.video), Buffer.from(`#${JSON.stringify(spec)}`)]));
+      const after = { integrated: mixLoudness, truePeakDb: -1.2 };
+      return {
+        sounds: spec.tracks.map(() => ({ plays: [0, 1] as [number, number], cutByPieceEnd: false })),
+        loudness: spec.loudness.normalize ? { before: { integrated: -20, truePeakDb: -6 }, after, gainDb: 6, limited: false, reached: mixLoudness === -14 } : null,
+        seconds: spec.window[1] - spec.window[0],
+      };
+    },
+    async check(args) {
+      checked.push(args);
+      const hasSound = (await readFile(args.path, 'utf8')).includes('#');
+      return {
+        frames: 0,
+        fps: '30/1',
+        [args.alpha ? 'empty' : 'black']: [],
+        sound: hasSound ? { integrated: mixLoudness, truePeakDb: -1.2, startOffsetMs: 0, seconds: 3, videoSeconds: 3 } : null,
+      };
+    },
   };
   const openFrames = async (req: CaptureRequest): Promise<FrameSource> => {
     opened.push(req);
@@ -103,11 +128,12 @@ function fakes() {
       async close() {},
     };
   };
-  return { encoder, openFrames, opened, drawn, holdAt, release };
+  return { encoder, openFrames, opened, drawn, holdAt, release, mixes, checked, quietMix: () => (mixLoudness = -30) };
 }
 
 const framesIn = async (file: string) =>
   (await readFile(file, 'utf8'))
+    .split('#')[0]!
     .split(';')
     .filter(Boolean)
     .map(Number);
@@ -217,5 +243,70 @@ describe('render service', () => {
     const c = await failing.start(project, 'starter', {}, 'app');
     const failed = await tasks.until(c.taskId, (t) => t.state === 'failed');
     expect(failed.error?.message).toContain('broken at five');
+  });
+
+  it('mixes the sounds over the piece, checks the file and records both', async () => {
+    project.manifest.media.push({ id: 'm1', path: 'media/song.wav' }, { id: 'm2', path: 'media/voice.wav' });
+    await setPieceParams(project, 'starter', {
+      audio: { tracks: [{ media: 'm1', at: 15, from: 2, gainDb: -3, fadeIn: 0.5 }, { media: 'm2', muted: true }] },
+    });
+    const tasks = taskList();
+    const f = fakes();
+    const analyzed: Array<{ path: string; outDir: string }> = [];
+    const service = new RenderService({
+      tasks,
+      encoder: () => f.encoder,
+      openFrames: f.openFrames,
+      runtime: 'rt',
+      segmentSeconds: 1,
+      analyzeFile: async (args) => {
+        analyzed.push({ path: args.path, outDir: args.outDir });
+        return { taskId: 't', kind: 'sync', state: 'done', result: { file: join(args.outDir, 'sync.v1.json'), summary: { cuts: 0, systematicOffsetMs: 40 }, files: {} } } as unknown as AnalysisTask;
+      },
+    });
+    const task = await service.start(project, 'starter', { range: { start: 30, end: 59 } }, 'app');
+    const done = await tasks.until(task.taskId, (t) => t.state === 'done');
+    const video = done.result!.files.video!;
+    expect(await framesIn(video)).toEqual([...Array(30).keys()].map((i) => i + 30));
+
+    // The muted sound is left out; times are seconds; the window is the range's part of the whole piece.
+    expect(f.mixes).toHaveLength(1);
+    expect(f.mixes[0]).toEqual({
+      tracks: [{ path: join(project.dir, 'media', 'song.wav'), at: 0.5, from: 2, gainDb: -3, fadeIn: 0.5, fadeOut: 0 }],
+      pieceSeconds: 3,
+      window: [1, 2],
+      loudness: { normalize: true, target: -14 },
+    });
+    const record = JSON.parse(await readFile(done.result!.file, 'utf8')) as RenderRecord;
+    expect(record.audio).toMatchObject({ tracks: [{ media: 'm1', file: 'media/song.wav', at: 15 }], loudness: { normalize: true, target: -14 }, normalized: { reached: true } });
+    expect(record.checks).toMatchObject({ frameRuns: [], sound: { integrated: -14 }, sync: { result: `renders/.checks/${basename(video)}/sync.v1.json`, summary: { systematicOffsetMs: 40 } } });
+    expect(record.checks!.warnings.map((w) => w.code)).toEqual(['sync-offset']);
+    expect(analyzed).toEqual([{ path: video, outDir: join(project.dir, 'renders', '.checks', basename(video)) }]);
+    expect(done.result!.summary).toMatchObject({ sound: true, loudness: -14, warnings: ['sync-offset'] });
+
+    // A quieter mix that misses the target is reported.
+    f.quietMix();
+    await setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1', gainDb: -20 }] } });
+    const drawnBefore = f.drawn.length;
+    const again = await service.start(project, 'starter', { range: { start: 30, end: 59 } }, 'app');
+    const done2 = await tasks.until(again.taskId, (t) => t.state === 'done');
+    const record2 = JSON.parse(await readFile(done2.result!.file, 'utf8')) as RenderRecord;
+    expect(record2.checks!.warnings.map((w) => w.code)).toContain('loudness-missed');
+    expect(f.drawn.length - drawnBefore).toBe(30); // a finished render keeps no parts: the picture is drawn again
+
+    // Without sound: no mix, no sync report, the file is the picture.
+    await setPieceParams(project, 'starter', { audio: { tracks: [] } });
+    const silent = await service.start(project, 'starter', { range: { start: 0, end: 9 } }, 'app');
+    const done3 = await tasks.until(silent.taskId, (t) => t.state === 'done');
+    expect(f.mixes).toHaveLength(2);
+    expect(analyzed).toHaveLength(2);
+    const record3 = JSON.parse(await readFile(done3.result!.file, 'utf8')) as RenderRecord;
+    expect(record3.audio).toBeUndefined();
+    expect(record3.checks).toEqual({ frameRuns: [], sound: null, warnings: [] });
+
+    // A sound whose media is gone fails at once.
+    await setPieceParams(project, 'starter', { audio: { tracks: [{ media: 'm1' }] } });
+    project.manifest.media.splice(0, 2);
+    await expect(service.start(project, 'starter', {}, 'app')).rejects.toMatchObject({ code: 'E_RENDER_OPTIONS' });
   });
 });

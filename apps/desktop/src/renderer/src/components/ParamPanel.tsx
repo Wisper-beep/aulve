@@ -19,11 +19,12 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import { ArrowUndo16Regular, Warning16Regular } from '@fluentui/react-icons';
-import { CSS_EASINGS, type ParamDef, type ParamValue, type PieceFormat, isEasing, localize, parseEasing, parseFps } from '@aulve/core';
+import { CSS_EASINGS, type ParamDef, type ParamValue, type PieceAudio, type PieceFormat, isEasing, localize, parseEasing, parseFps } from '@aulve/core';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { MediaItem, PieceView } from '../../../shared/api';
 import { hasMessage, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
+import { AudioSection } from './AudioSection';
 
 const useStyles = makeStyles({
   head: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXXS, minWidth: 0 },
@@ -61,9 +62,12 @@ export interface ParamPanelProps {
   onValue: (key: string, value: ParamValue) => void;
   onReset: (key: string) => void;
   onFormat: (patch: Partial<PieceFormat>) => void;
+  /** The piece's sounds (an edit not written yet, or its own). */
+  audio?: PieceAudio | undefined;
+  onAudio?: (audio: PieceAudio) => void;
 }
 
-export function ParamPanel({ piece, values, media, onValue, onReset, onFormat }: ParamPanelProps) {
+export function ParamPanel({ piece, values, media, onValue, onReset, onFormat, audio, onAudio }: ParamPanelProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t, language } = useI18n();
@@ -107,6 +111,7 @@ export function ParamPanel({ piece, values, media, onValue, onReset, onFormat }:
           ))}
         </div>
       ))}
+      {piece.format && onAudio && <AudioSection audio={audio} format={piece.format} media={media} onAudio={onAudio} />}
       {piece.format && <FormatSection format={piece.format} onFormat={onFormat} />}
     </section>
   );
@@ -201,7 +206,7 @@ function useDraft(value: string): [string, (v: string) => void, () => void] {
   return [draft, setDraft, () => setDraft(value)];
 }
 
-function NumberControl({ def, value, onChange }: { def: Extract<ParamDef, { type: 'number' | 'integer' }>; value: number; onChange: (v: number) => void }) {
+export function NumberControl({ def, value, onChange }: { def: Extract<ParamDef, { type: 'number' | 'integer' }>; value: number; onChange: (v: number) => void }) {
   const styles = useStyles();
   const [draft, setDraft, revert] = useDraft(String(value));
   const step = def.type === 'integer' ? 1 : (def.step ?? (def.min !== undefined && def.max !== undefined ? niceStep(def.max - def.min) : 0.01));
@@ -448,3 +453,6 @@ function FormatSection({ format, onFormat }: { format: PieceFormat; onFormat: Pa
     </div>
   );
 }
+
+/** The panel's styles, for sections kept in their own files. */
+export const useParamStyles = useStyles;

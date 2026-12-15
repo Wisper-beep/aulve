@@ -17,6 +17,8 @@ import type {
   ParamDef,
   ParamValue,
   PeaksFile,
+  PieceAudio,
+  PieceAudioInput,
   PieceFormat,
   ProjectManifest,
   RenderOptionsInput,
@@ -64,6 +66,8 @@ export interface PieceView {
   params?: ParamDef[];
   /** Every parameter's value (the default where params.json has none or a wrong one). */
   values?: Record<string, ParamValue>;
+  /** The piece's sounds and loudness (section 9.4). */
+  audio?: PieceAudio;
   /** What was wrong in params.json; the piece still runs, with defaults there. */
   issues: string[];
   error?: AulveErrorInfo;
@@ -74,6 +78,8 @@ export interface PieceParamsPatch {
   format?: Partial<PieceFormat>;
   /** Keys to set back to the template's default. */
   reset?: string[];
+  /** The piece's sounds and loudness, as a whole (replaces what params.json has). */
+  audio?: PieceAudioInput;
 }
 
 /** A template that comes with Aulve. */

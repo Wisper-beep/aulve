@@ -3,7 +3,7 @@
  * show in the preview at once and are written to params.json a moment later (one write per pause,
  * not one per slider step).
  */
-import type { AulveErrorInfo, ParamValue, PieceFormat } from '@aulve/core';
+import type { AulveErrorInfo, ParamValue, PieceAudio, PieceFormat } from '@aulve/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PieceView, TemplateInfo } from '../../shared/api';
 
@@ -23,6 +23,9 @@ export interface Pieces {
   setValue: (id: string, key: string, value: ParamValue) => void;
   reset: (id: string, key: string) => void;
   setFormat: (id: string, patch: Partial<PieceFormat>) => void;
+  /** The sounds a piece shows: an edit not written yet, or its own. */
+  audio: (piece: PieceView) => PieceAudio | undefined;
+  setAudio: (id: string, audio: PieceAudio) => void;
   create: (template: string) => Promise<PieceView | null>;
   /** Write the piece's pending edits now (before a render, which reads params.json). */
   flush: (id: string) => Promise<void>;
@@ -35,6 +38,9 @@ export function usePieces(projectDir: string | null, onError: (error: AulveError
   const [edits, setEdits] = useState<Edits>({});
   const editsRef = useRef(edits);
   editsRef.current = edits;
+  const [audioEdits, setAudioEdits] = useState<Record<string, PieceAudio>>({});
+  const audioRef = useRef(audioEdits);
+  audioRef.current = audioEdits;
   const timers = useRef(new Map<string, number>());
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -51,6 +57,7 @@ export function usePieces(projectDir: string | null, onError: (error: AulveError
     for (const t of timers.current.values()) window.clearTimeout(t);
     timers.current.clear();
     setEdits({});
+    setAudioEdits({});
     setVersions({});
     reload();
     if (projectDir) void api.pieces.templates().then(setTemplates);
@@ -87,16 +94,32 @@ export function usePieces(projectDir: string | null, onError: (error: AulveError
     window.clearTimeout(timers.current.get(id));
     timers.current.delete(id);
     const sent = editsRef.current[id];
-    if (!sent || Object.keys(sent).length === 0) return Promise.resolve();
-    return api.pieces.setParams(id, { values: sent }).then((r) => {
+    const hasValues = sent !== undefined && Object.keys(sent).length > 0;
+    const sentAudio = audioRef.current[id];
+    if (!hasValues && !sentAudio) return Promise.resolve();
+    return api.pieces.setParams(id, { ...(hasValues && { values: sent }), ...(sentAudio && { audio: sentAudio }) }).then((r) => {
+      // A newer sound edit made while this one was written stays.
+      if (sentAudio)
+        setAudioEdits((a) => {
+          if (a[id] !== sentAudio) return a;
+          const { [id]: _gone, ...rest } = a;
+          return rest;
+        });
       if (r.ok) {
         replace(r.value);
-        dropEdits(id, sent);
+        if (hasValues) dropEdits(id, sent);
       } else {
         dropEdits(id);
         onErrorRef.current(r.error);
       }
     });
+  };
+  const schedule = (id: string) => {
+    window.clearTimeout(timers.current.get(id));
+    timers.current.set(
+      id,
+      window.setTimeout(() => void flush(id), WRITE_DELAY_MS),
+    );
   };
 
   return {
@@ -107,11 +130,13 @@ export function usePieces(projectDir: string | null, onError: (error: AulveError
     flush,
     setValue: (id, key, value) => {
       setEdits((e) => ({ ...e, [id]: { ...e[id], [key]: value } }));
-      window.clearTimeout(timers.current.get(id));
-      timers.current.set(
-        id,
-        window.setTimeout(() => void flush(id), WRITE_DELAY_MS),
-      );
+      schedule(id);
+    },
+    audio: (piece) => audioEdits[piece.id] ?? piece.audio,
+    setAudio: (id, audio) => {
+      audioRef.current = { ...audioRef.current, [id]: audio };
+      setAudioEdits(audioRef.current);
+      schedule(id);
     },
     reset: (id, key) => {
       const cur = editsRef.current[id];

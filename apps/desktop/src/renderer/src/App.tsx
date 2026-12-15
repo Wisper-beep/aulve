@@ -1116,6 +1116,19 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   );
 
   const importInteractive = async (mode: ImportMode) => reportImport(await api.media.importInteractive(mode));
+  /** A finished render into the media, where it is (renders/), then shown, as an import is. */
+  const addRenderToMedia = async (file: string) => {
+    const r = await api.media.importFiles([file], 'link');
+    if (!r.ok) return setNotice(errorNotice(t, r.error));
+    const [added] = r.value.added;
+    const [dup] = r.value.duplicates;
+    const [failed] = r.value.failed;
+    if (added) {
+      setNotice({ intent: 'success', title: t('render.added', { id: added.ref.id }) });
+      setActiveId(added.ref.id);
+    } else if (dup) setNotice({ intent: 'success', title: t('render.inMedia', { id: dup.existingId }) });
+    else if (failed) setNotice(errorNotice(t, failed.error));
+  };
   const importDropped = async (paths: string[]) => reportImport(await api.media.importFiles(paths, 'link'));
   const urlImported = (report: FetchReport) => {
     setUrlImportOpen(false);
@@ -1280,6 +1293,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       projectDir={project.dir}
                       flush={() => pieces.flush(pagePiece.id)}
                       onError={(error) => setNotice(errorNotice(t, error))}
+                      media={media}
+                      onAddMedia={addRenderToMedia}
                     />
                   ) : pagePiece?.error ? (
                     <EmptyHint icon={<MoviesAndTv20Regular />} text={`${t('piece.cannotRun')} ${pagePiece.error.message}${pagePiece.error.hint ? ` ${pagePiece.error.hint}` : ''}`} />
@@ -1489,6 +1504,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     onValue={(key, value) => pieces.setValue(pagePiece.id, key, value)}
                     onReset={(key) => pieces.reset(pagePiece.id, key)}
                     onFormat={(patch) => pieces.setFormat(pagePiece.id, patch)}
+                    audio={pieces.audio(pagePiece)}
+                    onAudio={(audio) => pieces.setAudio(pagePiece.id, audio)}
                   />
                 ) : panel === 'briefs' && activeBrief && pageTab !== `brief:${activeBrief.id}` ? (
                   renderBrief(activeBrief, false)

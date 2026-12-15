@@ -12,7 +12,7 @@ Aulve 是一个和 AI agent 一起做视频、改视频的桌面工作台。不�
 
 不接 AI 也能用：逐帧准确的播放器、标注和分析工具（切点、运动、节拍、卡点、联系表、对比、追踪）都可以单独使用。
 
-> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）正在做：模板的实时预览和参数面板已经能用，也能渲染成 MP4（H.264、AV1）、WebM（VP9）或 ProRes，ProRes 4444 和 WebM 可以带透明背景；音频、成品检查和内置模板是接下来要做的。版本号是 0.0.x 期间，文件格式可能还会变。
+> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）正在做：模板的实时预览和参数面板已经能用，也能渲染成 MP4（H.264、AV1）、WebM（VP9）或 ProRes，ProRes 4444 和 WebM 可以带透明背景。作品可以配多条声音（来自项目媒体），渲染时混在一起，默认把响度统一到 −14 LUFS；每次渲染完都会自动检查成品（黑场、响度、声音起点、卡点报告）。接下来要做内置模板。版本号是 0.0.x 期间，文件格式可能还会变。
 
 ## 工作方式
 
@@ -162,4 +162,4 @@ Aulve 使用 [Apache-2.0](LICENSE) 许可证。
 
 截图中的画面来自 [Sintel](https://durian.blender.org) 和 [Tears of Steel](https://mango.blender.org)，© Blender Foundation，按 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可使用。引擎测试用的音乐是 CC0，来源列在 `engine/tests/data/real-music/music.json`。
 
-模板与渲染（M3）用 Aulve 自己的渲染器：模板是一个网页，由 Electron 的 Chromium 逐帧画出，再由引擎用 PyAV 编码。每一帧都等页面确实画到屏幕上才取（画面下方有一行标记，写着正在显示第几次绘制），所以视频里每一帧都在、顺序正确，和预览画的一样。默认安装的组件都是宽松许可证，只有 PyAV 安装包里自带的 x264、x265 编码库是 GPL（见 [THIRD_PARTY.md](THIRD_PARTY.md)）。
+模板与渲染（M3）用 Aulve 自己的渲染器：模板是一个网页，由 Electron 的 Chromium 逐帧画出，再由引擎用 PyAV 编码。每一帧都等页面确实画到屏幕上才取（画面下方有一行标记，写着正在显示第几次绘制），所以视频里每一帧都在、顺序正确，和预览画的一样。声音由引擎（numpy）混合，用 FFmpeg 的 EBU R128 滤镜测响度，用 FFmpeg 的限幅器把峰值压在 −1 dBTP 以下。默认安装的组件都是宽松许可证，只有 PyAV 安装包里自带的 x264、x265 编码库是 GPL（见 [THIRD_PARTY.md](THIRD_PARTY.md)）。

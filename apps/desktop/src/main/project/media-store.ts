@@ -3,7 +3,7 @@
  * Plain Node. The engine is passed in as a request function so tests can use a real or fake engine.
  */
 import { constants } from 'node:fs';
-import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   AulveError,
@@ -12,6 +12,8 @@ import {
   PeaksFileSchema,
   type ProbeFile,
   ProbeFileSchema,
+  RENDER_CHECKS_DIR,
+  RENDERS_DIR,
   type TimelineFile,
   TimelineFileSchema,
   isAulveError,
@@ -125,6 +127,21 @@ async function describe(projectDir: string, ref: MediaRef): Promise<MediaItem> {
   return { ref, absPath, status: 'ok', summary: summarize(analysis.probe, analysis.timeline) };
 }
 
+/**
+ * A render added to the media brings the analyses its checks made (renders/.checks/<file>/: the
+ * sync report and the scan and audio analyses it needed), so they are not run again. The engine
+ * still checks each result against the file's fingerprint before using it.
+ */
+async function adoptRenderChecks(projectDir: string, file: string, id: string): Promise<void> {
+  const rendersDir = join(projectDir, RENDERS_DIR);
+  const rel = relative(rendersDir, file);
+  if (rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep)) return;
+  const checks = join(rendersDir, RENDER_CHECKS_DIR, basename(file));
+  if (!(await exists(checks))) return;
+  // Results sit in a folder per file fingerprint, with the files they point to; never over what the import wrote.
+  await cp(checks, analysisDir(projectDir, id), { recursive: true, force: false, errorOnExist: false }).catch(() => undefined);
+}
+
 export async function listMedia(project: OpenProject): Promise<MediaItem[]> {
   return Promise.all(project.manifest.media.map((ref) => describe(project.dir, ref)));
 }
@@ -172,6 +189,7 @@ export async function importMedia(
       }
       const ref: MediaRef = { id, path: storedPath(project.dir, target), fingerprint: result.fingerprint, label: basename(original) };
       refs.push(ref);
+      await adoptRenderChecks(project.dir, target, id);
       report.added.push(await describe(project.dir, ref));
     } catch (e) {
       if (copied) await rm(target, { force: true });
@@ -183,8 +201,10 @@ export async function importMedia(
   }
 
   if (report.added.length > 0) {
-    project.manifest = { ...project.manifest, media: refs };
-    await writeManifest(project.dir, project.manifest);
+    // On disk first: the list in memory never shows media the manifest does not have.
+    const next = { ...project.manifest, media: refs };
+    await writeManifest(project.dir, next);
+    project.manifest = next;
   }
   return report;
 }

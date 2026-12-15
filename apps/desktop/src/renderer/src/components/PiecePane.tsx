@@ -7,7 +7,7 @@ import { Body1, Button, Spinner, Tooltip, makeStyles, mergeClasses, tokens } fro
 import { ArrowClockwise16Regular, ChevronDoubleLeft20Regular, ChevronDoubleRight20Regular, Next20Regular, Pause20Regular, Play20Regular, Previous20Regular } from '@fluentui/react-icons';
 import { type AulveErrorInfo, type ParamValue, createTimeline, formatFrame, frameSeconds, parseFps, pieceTimelineFile } from '@aulve/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PieceView, Selection } from '../../../shared/api';
+import type { MediaItem, PieceView, Selection } from '../../../shared/api';
 import { MARKER_ROWS, templateUrl } from '../../../shared/template-bridge';
 import { useI18n } from '../i18n';
 import { type PageError, PieceBridge } from '../piece-bridge';
@@ -73,9 +73,13 @@ export interface PiecePaneProps {
   /** Write pending parameter edits (before a render). */
   flush: () => Promise<void>;
   onError: (error: AulveErrorInfo) => void;
+  /** The project's media (whether a render is in it already). */
+  media: MediaItem[];
+  /** Add a finished render (absolute path) to the media. */
+  onAddMedia: (file: string) => Promise<void>;
 }
 
-export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame, projectDir, flush, onError }: PiecePaneProps) {
+export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame, projectDir, flush, onError, media, onAddMedia }: PiecePaneProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -275,7 +279,7 @@ export function PiecePane({ piece, values, fileVersion, active, initialFrame, ti
               {drawMs !== null ? ` · ${t('piece.drawMs', { ms: String(drawMs) })}` : ''}
             </span>
             <span className={shell.spacer} />
-            <RenderMenu piece={piece} projectDir={projectDir} selection={selection} beforeRender={flush} onError={onError} />
+            <RenderMenu piece={piece} projectDir={projectDir} selection={selection} beforeRender={flush} onError={onError} media={media} onAddMedia={onAddMedia} />
             <Tooltip content={t('piece.reload')} relationship="label">
               <Button size="small" appearance="subtle" icon={<ArrowClockwise16Regular />} onClick={() => setReloads((n) => n + 1)} data-testid="piece-reload" />
             </Tooltip>

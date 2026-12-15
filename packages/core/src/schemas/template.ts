@@ -171,10 +171,57 @@ export const TemplateManifestSchema = z
   });
 export type TemplateManifest = z.infer<typeof TemplateManifestSchema>;
 
+/**
+ * One sound of a piece (docs/01-DESIGN.md section 9.4): a project media file (audio, or a video with
+ * sound) placed on the piece's timeline. Times in the media are seconds; where it starts in the
+ * piece is a frame, like everything else on the piece's timeline.
+ */
+export const AudioTrackSchema = z
+  .object({
+    media: IdSchema,
+    /** The piece frame where it starts. */
+    at: z.number().int().min(0).default(0),
+    /** Seconds into the media where it starts playing. */
+    from: z.number().min(0).default(0),
+    /** Seconds into the media where it stops (its end if left out). */
+    to: z.number().positive().optional(),
+    gainDb: z.number().min(-60).max(24).default(0),
+    /** Seconds. A fade-out ends where the sound ends: at `to`, the media's end or the piece's end. */
+    fadeIn: z.number().min(0).max(60).default(0),
+    fadeOut: z.number().min(0).max(60).default(0),
+    muted: z.boolean().default(false),
+  })
+  .refine((t) => t.to === undefined || t.to > t.from, { message: '"to" must be after "from"', path: ['to'] });
+export type AudioTrack = z.infer<typeof AudioTrackSchema>;
+export type AudioTrackInput = z.input<typeof AudioTrackSchema>;
+
+export const MAX_AUDIO_TRACKS = 16;
+export const DEFAULT_LOUDNESS_TARGET = -14;
+
+export const PieceAudioSchema = z.object({
+  tracks: z.array(AudioTrackSchema).max(MAX_AUDIO_TRACKS).default([]),
+  /** Bring the mix to `target` LUFS (integrated), peaks held under -1 dBTP; off: the volumes as set. */
+  loudness: z
+    .object({
+      normalize: z.boolean().default(true),
+      target: z.number().min(-36).max(-6).default(DEFAULT_LOUDNESS_TARGET),
+    })
+    .prefault({}),
+});
+export type PieceAudio = z.infer<typeof PieceAudioSchema>;
+export type PieceAudioInput = z.input<typeof PieceAudioSchema>;
+
+/** No sound, loudness as by default. */
+export function emptyAudio(): PieceAudio {
+  return { tracks: [], loudness: { normalize: true, target: DEFAULT_LOUDNESS_TARGET } };
+}
+
 export const ParamsFileSchema = z.looseObject({
   schema: z.literal(PARAMS_SCHEMA_ID),
   format: PieceFormatSchema.partial().optional(),
   values: z.record(z.string(), z.unknown()).default({}),
+  /** Checked on its own by resolvePiece: a bad sound is reported, not a reason to reject the file. */
+  audio: z.unknown().optional(),
 });
 export type ParamsFile = z.infer<typeof ParamsFileSchema>;
 
@@ -211,6 +258,8 @@ export interface ResolvedPiece {
   format: PieceFormat;
   /** Every parameter of the template: the piece's value, or the default where it has none or a bad one. */
   values: Record<string, ParamValue>;
+  /** The piece's sounds and loudness (none if params.json has no or a bad "audio"). */
+  audio: PieceAudio;
   /** What was wrong in params.json (bad or unknown values); the template still runs with defaults. */
   issues: string[];
 }
@@ -240,7 +289,13 @@ export function resolvePiece(manifest: TemplateManifest, params: ParamsFile | nu
   for (const key of Object.keys(given)) {
     if (!manifest.params.some((p) => p.key === key)) issues.push(`${key}: the template has no such parameter`);
   }
-  return { format, values, issues };
+  let audio = emptyAudio();
+  if (params?.audio !== undefined) {
+    const parsed = PieceAudioSchema.safeParse(params.audio);
+    if (parsed.success) audio = parsed.data;
+    else issues.push(`audio: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'audio'} ${i.message}`).join('; ')}; using no sound`);
+  }
+  return { format, values, audio, issues };
 }
 
 /** A piece's frames as a timeline: constant rate, frame i at i / fps (section 6.1). */

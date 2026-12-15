@@ -7,14 +7,21 @@
  * template files, values, format and options: the render key). Renders run one at a time and
  * appear in the task list like analyses.
  *
+ * Then the piece's sounds are mixed and muxed with the picture (section 9.4; the sound is not part
+ * of the render key, so an interrupted render goes on from its segments after a sound changed), and the finished file is
+ * checked: black or empty frames, loudness and where the sound starts, and, when it has sound, the
+ * sync report. The checks never fail a render: what they find goes into the record.
+ *
  * Plain Node (no Electron imports) so it can be tested with fakes.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import {
   AulveError,
+  type FrameRun,
   PARAMS_FILE,
+  RENDER_CHECKS_DIR,
   RENDER_EXTENSIONS,
   RENDER_PARTS_DIR,
   RENDER_RECORD_SUFFIX,
@@ -23,12 +30,17 @@ import {
   type RenderOptions,
   type RenderOptionsInput,
   RenderOptionsSchema,
+  type RenderAudio,
+  type RenderChecks,
   type RenderRecord,
+  RENDER_STAGES,
   parseFps,
+  renderWarnings,
 } from '@aulve/core';
 import type { AnalysisTask, OpenProject, PieceView } from '../../shared/api.js';
 import type { BridgeParams } from '../../shared/template-bridge.js';
 import type { TaskLink } from '../analysis/tasks.js';
+import { absoluteMediaPath } from '../project/media-store.js';
 import { writeTextAtomic } from '../project/project-store.js';
 import { pieceDir, requirePiece } from '../templates/piece-store.js';
 
@@ -59,9 +71,28 @@ export interface SegmentWriter {
   abort(): void;
 }
 
+/** The engine's answer to `mix`. */
+export interface MixReport {
+  sounds: RenderAudio['sounds'];
+  loudness: RenderAudio['normalized'];
+  seconds: number;
+}
+
+/** The engine's answer to `check`: `black` for opaque renders, `empty` for transparent ones. */
+export interface CheckReport {
+  frames: number;
+  fps: string | null;
+  black?: FrameRun[];
+  empty?: FrameRun[];
+  sound: RenderChecks['sound'];
+}
+
 export interface Encoder {
   segment(args: { out: string; width: number; height: number; fps: string; frames: number; codec: string; quality: string; alpha: boolean }): SegmentWriter;
   join(args: { out: string; fps: string; parts: string[]; frames: number[] }): Promise<void>;
+  /** Mix the sounds of `spec` (a JSON file) and mux them with `video` into `out`. */
+  mix(args: { spec: string; video: string; out: string }, signal: AbortSignal): Promise<MixReport>;
+  check(args: { path: string; alpha: boolean }, signal: AbortSignal): Promise<CheckReport>;
 }
 
 /** What the renders need from the task list (AnalysisTasks). */
@@ -82,6 +113,14 @@ export interface RenderDeps {
   now?: () => Date;
   /** Seconds per segment (default 10). */
   segmentSeconds?: number;
+  /** Run an analysis (the sync report) on a finished render and wait for it; left out, it is skipped. */
+  analyzeFile?: (args: { project: OpenProject; kind: 'sync'; path: string; outDir: string; meta: Record<string, unknown> }, signal: AbortSignal) => Promise<AnalysisTask>;
+}
+
+/** A sound ready to mix: the track and its media file. */
+interface MixTrack {
+  track: RenderAudio['tracks'][number];
+  path: string;
 }
 
 interface Job {
@@ -110,6 +149,7 @@ export class RenderService {
     }
     const options = parsed.data;
     const piece = await requirePiece(project, pieceId);
+    soundsOf(project, piece); // a sound whose media is gone fails now, not after drawing
     const format = piece.format!;
     if (options.range && options.range.end >= format.durationInFrames) {
       throw new AulveError('E_RENDER_OPTIONS', `range ends at frame ${options.range.end}, but the piece has ${format.durationInFrames} frames (0..${format.durationInFrames - 1})`);
@@ -252,9 +292,33 @@ export class RenderService {
       const base = `${piece.id}-${stamp}${options.range ? `-f${range.start}-${range.end}` : ''}`;
       const out = await freeName(rendersDir, base, ext);
       this.update(job, { progress: { fraction: 1, message: `${total} / ${total}` } });
-      if (segments.length === 1) await rename(segments[0]!.file, out);
-      else await encoder.join({ out, fps: fpsText, parts: segments.map((s) => s.file), frames: segments.map((s) => s.end - s.start + 1) });
+      const sounds = soundsOf(project, piece);
+      // Without sound the picture is the file; with it, the picture goes to the parts folder and the mix makes the file.
+      const picture = sounds.length > 0 ? join(partsDir, `picture${ext}`) : out;
+      if (segments.length === 1) await rename(segments[0]!.file, picture);
+      else await encoder.join({ out: picture, fps: fpsText, parts: segments.map((s) => s.file), frames: segments.map((s) => s.end - s.start + 1) });
+      let audio: RenderAudio | undefined;
+      if (sounds.length > 0) {
+        this.update(job, { progress: { fraction: null, message: RENDER_STAGES.mix } });
+        const seconds = (frame: number) => (frame * fps[1]) / fps[0];
+        const loudness = piece.audio!.loudness;
+        const spec = {
+          tracks: sounds.map(({ track: t, path }) => ({ path, at: seconds(t.at), from: t.from, ...(t.to !== undefined && { to: t.to }), gainDb: t.gainDb, fadeIn: t.fadeIn, fadeOut: t.fadeOut })),
+          pieceSeconds: seconds(format.durationInFrames),
+          window: [seconds(range.start), seconds(range.end + 1)],
+          loudness,
+        };
+        const specFile = join(partsDir, 'mix.json');
+        await writeTextAtomic(specFile, `${JSON.stringify(spec)}\n`);
+        const mixed = await encoder.mix({ spec: specFile, video: picture, out }, signal).catch(async (e: unknown) => {
+          await rm(`${out}.partial`, { force: true }); // a stopped mix leaves its unfinished file
+          throw e;
+        });
+        audio = { tracks: sounds.map((s) => s.track), loudness, sounds: mixed.sounds, normalized: mixed.loudness };
+      }
       await rm(partsDir, { recursive: true, force: true });
+      // The file is made: a cancel from here on stops the checks only (recorded in them).
+      const checks = await this.check(job, out, { fps, frames: total, expectSound: sounds.length > 0, audio });
 
       const bytes = (await stat(out)).size;
       const record: RenderRecord = {
@@ -273,13 +337,28 @@ export class RenderService {
         renderMs: Date.now() - started,
         reusedSegments: reused,
         key,
+        ...(audio && { audio }),
+        checks,
       };
       const recordFile = out + RENDER_RECORD_SUFFIX;
       await writeTextAtomic(recordFile, `${JSON.stringify(record, null, 2)}\n`);
       this.finish(job, 'done', {
         progress: { fraction: 1, message: null },
         result: {
-          summary: { file: record.file, frames: total, seconds: record.seconds, codec: options.codec, alpha: options.alpha, bytes, renderMs: record.renderMs, reusedSegments: reused },
+          summary: {
+            file: record.file,
+            frames: total,
+            seconds: record.seconds,
+            codec: options.codec,
+            alpha: options.alpha,
+            bytes,
+            renderMs: record.renderMs,
+            reusedSegments: reused,
+            sound: audio !== undefined,
+            loudness: checks.sound?.integrated ?? null,
+            warnings: checks.warnings.map((w) => w.code),
+            checks,
+          },
           file: recordFile,
           files: { video: out },
         },
@@ -291,6 +370,50 @@ export class RenderService {
       release?.();
     }
   }
+
+  /** Check a finished file; what goes wrong here is recorded, never thrown (the file is made). */
+  private async check(job: Job, file: string, ctx: { fps: [number, number]; frames: number; expectSound: boolean; audio?: RenderAudio }): Promise<RenderChecks> {
+    const { project, options } = job;
+    const signal = job.controller.signal;
+    this.update(job, { progress: { fraction: null, message: RENDER_STAGES.check } });
+    const checks: RenderChecks = { frameRuns: [], sound: null, warnings: [] };
+    try {
+      const report = await this.deps.encoder().check({ path: file, alpha: options.alpha }, signal);
+      checks.frameRuns = (options.alpha ? report.empty : report.black) ?? [];
+      checks.sound = report.sound;
+      if (report.sound && this.deps.analyzeFile) {
+        const outDir = join(project.dir, RENDERS_DIR, RENDER_CHECKS_DIR, basename(file));
+        const task = await this.deps.analyzeFile({ project, kind: 'sync', path: file, outDir, meta: { project: project.dir, piece: job.piece.id, render: toPosix(relative(project.dir, file)) } }, signal);
+        if (task.state === 'done' && task.result) checks.sync = { result: toPosix(relative(project.dir, task.result.file)), summary: task.result.summary };
+        else if (task.error) checks.sync = { error: task.error };
+        else checks.sync = { error: { code: task.state === 'cancelled' ? 'E_CANCELLED' : 'E_TASK_UNFINISHED', message: `The sync report ended ${task.state}` } };
+      }
+    } catch (e) {
+      checks.error = e instanceof AulveError ? e.toJSON() : { code: 'E_CHECK_FAILED', message: e instanceof Error ? e.message : String(e) };
+    }
+    checks.warnings = renderWarnings({
+      frameRuns: checks.frameRuns,
+      frames: ctx.frames,
+      alpha: options.alpha,
+      fps: ctx.fps,
+      sound: checks.sound,
+      expectSound: ctx.expectSound && !checks.error,
+      ...(ctx.audio && { normalized: ctx.audio.normalized, target: ctx.audio.loudness.target }),
+      ...(checks.sync && 'summary' in checks.sync && { syncSummary: checks.sync.summary }),
+    });
+    return checks;
+  }
+}
+
+/** The sounds of a piece that play (not muted), each with its media file; throws for media not in the project. */
+function soundsOf(project: OpenProject, piece: PieceView): MixTrack[] {
+  const tracks = piece.audio?.tracks ?? [];
+  return tracks.flatMap((track, i) => {
+    if (track.muted) return [];
+    const ref = project.manifest.media.find((m) => m.id === track.media);
+    if (!ref) throw new AulveError('E_RENDER_OPTIONS', `Sound ${i + 1} of ${piece.id} uses media "${track.media}", which is not in this project`, 'Pick another file for it or remove it.');
+    return [{ track: { ...track, file: ref.path }, path: absoluteMediaPath(project.dir, ref) }];
+  });
 }
 
 async function segmentDone(seg: { file: string; marker: string }, frames: number): Promise<boolean> {

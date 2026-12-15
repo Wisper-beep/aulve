@@ -80,6 +80,13 @@ export class AnalysisTasks {
     return this.tasks.get(snapshot.taskId) ?? snapshot;
   }
 
+  /** An analysis of a file that is not project media (a finished render); its results go to `outDir`. */
+  async startFile(args: { kind: string; path: string; outDir: string; meta: Record<string, unknown>; params?: Record<string, unknown> }): Promise<AnalysisTask> {
+    const snapshot = await this.engine.request<AnalysisTask>('task.start', { kind: args.kind, path: args.path, outDir: args.outDir, params: args.params ?? {}, meta: args.meta }, 60_000);
+    this.update(snapshot);
+    return this.tasks.get(snapshot.taskId) ?? snapshot;
+  }
+
   /**
    * A task the app runs itself rather than the engine (a render): listed, followed and cancelled
    * like the engine's. The caller reports every change with `updateLocal`.

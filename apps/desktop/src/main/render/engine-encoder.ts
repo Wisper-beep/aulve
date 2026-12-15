@@ -1,11 +1,12 @@
 /**
- * The engine's encoder (engine/src/aulve_engine/encode.py) as a render Encoder: `encode` reads raw
- * frames on stdin and writes one segment, `join` puts segments together without encoding again.
- * Both print JSON lines; the last one says done or carries the error.
+ * The engine's encoder (engine/src/aulve_engine/encode.py and mix.py) as a render Encoder: `encode`
+ * reads raw frames on stdin and writes one segment, `join` puts segments together without encoding
+ * again, `mix` adds the piece's sounds, `check` looks at the finished file. Each prints JSON lines;
+ * the last one says done or carries the error.
  */
 import type { ChildProcess } from 'node:child_process';
 import { AulveError } from '@aulve/core';
-import type { Encoder, SegmentWriter } from './render-service.js';
+import type { CheckReport, Encoder, MixReport, SegmentWriter } from './render-service.js';
 
 export type SpawnTool = (args: string[], opts: { stdin: boolean }) => ChildProcess;
 
@@ -112,5 +113,28 @@ export function engineEncoder(spawnTool: SpawnTool, log?: (line: string) => void
       const end = await follow(proc, log);
       if (end.code !== 0 || end.last?.event !== 'done') throw toolError('Joining the segments', end);
     },
+    async mix(args, signal) {
+      return (await runTool(['mix', '--spec', args.spec, '--video', args.video, '--out', args.out], 'Mixing the sound', signal)) as unknown as MixReport;
+    },
+    async check(args, signal) {
+      return (await runTool(['check', '--path', args.path, ...(args.alpha ? ['--alpha'] : [])], 'Checking the render', signal)) as unknown as CheckReport;
+    },
   };
+
+  /** Run a tool to its end (killed when `signal` aborts); its "done" line without the event name. */
+  async function runTool(args: string[], what: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+    if (signal.aborted) throw new AulveError('E_CANCELLED', `${what} was cancelled`);
+    const proc = spawnTool(args, { stdin: false });
+    const kill = () => proc.kill();
+    signal.addEventListener('abort', kill);
+    try {
+      const end = await follow(proc, log);
+      if (signal.aborted) throw new AulveError('E_CANCELLED', `${what} was cancelled`);
+      if (end.code !== 0 || end.last?.event !== 'done') throw toolError(what, end);
+      const { event: _event, ...rest } = end.last;
+      return rest;
+    } finally {
+      signal.removeEventListener('abort', kill);
+    }
+  }
 }
