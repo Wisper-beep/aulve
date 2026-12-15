@@ -1,0 +1,20 @@
+{
+  "schema": "aulve.template/1",
+  "template": "starter",
+  "name": { "en": "Starter", "zh-CN": "起步模板" },
+  "description": {
+    "en": "A title that slides in: the smallest complete template, to start your own from.",
+    "zh-CN": "一行滑入的标题：最小的完整模板，可以从它开始写自己的模板。"
+  },
+  "version": "1",
+  "format": { "width": 1920, "height": 1080, "fps": "30", "durationInFrames": 90 },
+  "params": [
+    { "key": "title", "type": "text", "default": "Hello, Aulve", "maxLength": 80, "label": { "en": "Title", "zh-CN": "标题" }, "group": "text" },
+    { "key": "size", "type": "number", "default": 120, "min": 24, "max": 400, "step": 1, "unit": "px", "label": { "en": "Size", "zh-CN": "字号" }, "group": "text" },
+    { "key": "color", "type": "color", "default": "#f5f5f5", "label": { "en": "Text color", "zh-CN": "文字颜色" }, "group": "text" },
+    { "key": "background", "type": "color", "default": "#141414", "label": { "en": "Background", "zh-CN": "背景" }, "group": "look" },
+    { "key": "enterFrames", "type": "integer", "default": 24, "min": 1, "max": 300, "unit": "f", "label": { "en": "Entrance length", "zh-CN": "入场时长" }, "group": "motion" },
+    { "key": "easing", "type": "easing", "default": "cubic-bezier(0.2, 0.8, 0.2, 1)", "label": { "en": "Entrance easing", "zh-CN": "入场缓动" }, "group": "motion" },
+    { "key": "distance", "type": "number", "default": 80, "min": 0, "max": 1000, "step": 1, "unit": "px", "label": { "en": "Slide distance", "zh-CN": "滑入距离" }, "group": "motion" }
+  ]
+}

@@ -1,0 +1,145 @@
+/**
+ * The project's pieces in the window: the list, the built-in templates, and edits to values that
+ * show in the preview at once and are written to params.json a moment later (one write per pause,
+ * not one per slider step).
+ */
+import type { AulveErrorInfo, ParamValue, PieceFormat } from '@aulve/core';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PieceView, TemplateInfo } from '../../shared/api';
+
+const api = window.aulve;
+/** How long after the last change values are written. */
+const WRITE_DELAY_MS = 350;
+
+type Edits = Record<string, Record<string, ParamValue>>;
+
+export interface Pieces {
+  pieces: PieceView[];
+  templates: TemplateInfo[];
+  /** Bumped when files of a piece other than params.json change (its page is loaded again). */
+  fileVersion: (id: string) => number;
+  /** The values a piece shows: its own, with edits not written yet over them. */
+  values: (piece: PieceView) => Record<string, ParamValue>;
+  setValue: (id: string, key: string, value: ParamValue) => void;
+  reset: (id: string, key: string) => void;
+  setFormat: (id: string, patch: Partial<PieceFormat>) => void;
+  create: (template: string) => Promise<PieceView | null>;
+}
+
+export function usePieces(projectDir: string | null, onError: (error: AulveErrorInfo) => void): Pieces {
+  const [pieces, setPieces] = useState<PieceView[]>([]);
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [versions, setVersions] = useState<Record<string, number>>({});
+  const [edits, setEdits] = useState<Edits>({});
+  const editsRef = useRef(edits);
+  editsRef.current = edits;
+  const timers = useRef(new Map<string, number>());
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const reload = useCallback(() => {
+    if (!projectDir) return setPieces([]);
+    void api.pieces.list().then((r) => {
+      if (r.ok) setPieces(r.value);
+    });
+  }, [projectDir]);
+
+  useEffect(() => {
+    // Edits not written yet belong to the project that is closing: they are dropped with it.
+    for (const t of timers.current.values()) window.clearTimeout(t);
+    timers.current.clear();
+    setEdits({});
+    setVersions({});
+    reload();
+    if (projectDir) void api.pieces.templates().then(setTemplates);
+  }, [projectDir, reload]);
+
+  useEffect(
+    () =>
+      api.pieces.onChanged((change) => {
+        reload();
+        if (change.kind !== 'files') return;
+        // Without an id every piece's page is loaded again ('*').
+        const key = change.id ?? '*';
+        setVersions((v) => ({ ...v, [key]: (v[key] ?? 0) + 1 }));
+      }),
+    [reload],
+  );
+
+  const replace = (piece: PieceView) =>
+    setPieces((ps) => (ps.some((p) => p.id === piece.id) ? ps.map((p) => (p.id === piece.id ? piece : p)) : [...ps, piece].sort((a, b) => a.id.localeCompare(b.id))));
+
+  const dropEdits = (id: string, written?: Record<string, ParamValue>) =>
+    setEdits((e) => {
+      const cur = e[id];
+      if (!cur) return e;
+      const rest = { ...cur };
+      for (const [k, v] of Object.entries(written ?? cur)) if (Object.is(rest[k], v)) delete rest[k];
+      const next = { ...e };
+      if (Object.keys(rest).length > 0) next[id] = rest;
+      else delete next[id];
+      return next;
+    });
+
+  const flush = (id: string) => {
+    window.clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    const sent = editsRef.current[id];
+    if (!sent || Object.keys(sent).length === 0) return Promise.resolve();
+    return api.pieces.setParams(id, { values: sent }).then((r) => {
+      if (r.ok) {
+        replace(r.value);
+        dropEdits(id, sent);
+      } else {
+        dropEdits(id);
+        onErrorRef.current(r.error);
+      }
+    });
+  };
+
+  return {
+    pieces,
+    templates,
+    fileVersion: (id) => (versions[id] ?? 0) + (versions['*'] ?? 0),
+    values: (piece) => ({ ...(piece.values ?? {}), ...(edits[piece.id] ?? {}) }),
+    setValue: (id, key, value) => {
+      setEdits((e) => ({ ...e, [id]: { ...e[id], [key]: value } }));
+      window.clearTimeout(timers.current.get(id));
+      timers.current.set(
+        id,
+        window.setTimeout(() => void flush(id), WRITE_DELAY_MS),
+      );
+    },
+    reset: (id, key) => {
+      const cur = editsRef.current[id];
+      if (cur && key in cur) {
+        const { [key]: _gone, ...rest } = cur;
+        editsRef.current = { ...editsRef.current, [id]: rest };
+        setEdits(editsRef.current);
+      }
+      void flush(id).then(() =>
+        api.pieces.setParams(id, { reset: [key] }).then((r) => {
+          if (r.ok) replace(r.value);
+          else onErrorRef.current(r.error);
+        }),
+      );
+    },
+    setFormat: (id, patch) => {
+      void flush(id).then(() =>
+        api.pieces.setParams(id, { format: patch }).then((r) => {
+          if (r.ok) replace(r.value);
+          else onErrorRef.current(r.error);
+        }),
+      );
+    },
+    create: async (template) => {
+      const r = await api.pieces.create(template);
+      if (!r.ok) {
+        onErrorRef.current(r.error);
+        return null;
+      }
+      replace(r.value);
+      return r.value;
+    },
+  };
+}

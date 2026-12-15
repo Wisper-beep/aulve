@@ -1,13 +1,13 @@
 /**
- * Watches a project's annotations/, briefs/ and interpretations/ folders so that
- * files an agent writes directly show up in the window (docs/01-DESIGN.md
- * section 8.2, item 5).
+ * Watches a project's annotations/, briefs/ and interpretations/ folders, and
+ * templates/ with its subfolders, so that files an agent writes directly show up
+ * in the window (docs/01-DESIGN.md section 8.2, item 5; section 9.2).
  * Plain Node. The app's own writes notify the window directly; the watcher
  * catches the rest, debounced.
  */
 import { type FSWatcher, mkdirSync, watch } from 'node:fs';
 import { join } from 'node:path';
-import { ANNOTATIONS_DIR, BRIEFS_DIR, INTERPRETATIONS_DIR } from '@aulve/core';
+import { ANNOTATIONS_DIR, BRIEFS_DIR, INTERPRETATIONS_DIR, PARAMS_FILE, TEMPLATES_DIR } from '@aulve/core';
 
 const ANNOTATIONS_SUFFIX = '.annotations.json';
 const BRIEF_SUFFIX = '.brief.json';
@@ -23,6 +23,8 @@ export interface WatchCallbacks {
   briefs(): void;
   /** `null` when the platform did not say which file changed. */
   interpretations(briefId: string | null): void;
+  /** A piece's params.json (`params`) or any other of its files (`files`); id `null` when not known. */
+  pieces?(pieceId: string | null, kind: 'params' | 'files'): void;
 }
 
 export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120): ProjectWatcher {
@@ -38,11 +40,11 @@ export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120):
       }, debounceMs),
     );
   };
-  const watchFolder = (name: string, onFile: (file: string | null) => void) => {
+  const watchFolder = (name: string, onFile: (file: string | null, event: string) => void, recursive = false) => {
     const folder = join(dir, name);
     try {
       mkdirSync(folder, { recursive: true });
-      const w = watch(folder, { persistent: false }, (_event, file) => onFile(file ? String(file) : null));
+      const w = watch(folder, { persistent: false, recursive }, (event, file) => onFile(file ? String(file) : null, event));
       w.on('error', () => w.close()); // folder removed or unwatchable: the app still updates after its own writes
       watchers.push(w);
     } catch {
@@ -65,6 +67,28 @@ export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120):
     const briefId = file === null ? null : file.slice(0, -INTERP_SUFFIX.length);
     later(`i:${briefId}`, () => on.interpretations(briefId));
   });
+  if (on.pieces) {
+    const pieces = on.pieces;
+    watchFolder(
+      TEMPLATES_DIR,
+      (file, event) => {
+        if (file === null) {
+          later('p:', () => pieces(null, 'files'));
+          return;
+        }
+        const parts = file.split(/[\\/]/).filter(Boolean);
+        const name = parts[parts.length - 1] ?? '';
+        if (parts.length === 0 || name.endsWith('.tmp') || parts[0]!.startsWith('.')) return;
+        const id = parts[0]!;
+        // The piece's own folder: made or removed ('rename') changes its files; a 'change' is only its
+        // time stamp moving because a file in it changed, which has its own event.
+        if (parts.length === 1 && event !== 'rename') return;
+        const kind = parts.length === 2 && name === PARAMS_FILE ? 'params' : 'files';
+        later(`p:${id}:${kind}`, () => pieces(id, kind));
+      },
+      true,
+    );
+  }
 
   return {
     close() {

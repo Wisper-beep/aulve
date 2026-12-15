@@ -7,3 +7,5 @@ export * from './annotation-address.js';
 export * from './schemas/brief.js';
 export * from './schemas/interpretation.js';
 export * from './share-url.js';
+export * from './motion.js';
+export * from './schemas/template.js';

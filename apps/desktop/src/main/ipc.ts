@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
-import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
+import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type PieceParamsPatch, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
 import { listAnalysisResults, loadResultImage, readResultByFile } from './analysis/catalog.js';
@@ -23,6 +23,8 @@ import { insideProject, listProjectDir } from './project/project-files.js';
 import { titleBarOverlay } from './window-chrome.js';
 import { createProject, folderContents, openProject } from './project/project-store.js';
 import type { SettingsStore } from './settings.js';
+import { builtinTemplatesDir } from './paths.js';
+import { createPiece, listBuiltinTemplates, listPieces, readPiece, setPieceParams } from './templates/piece-store.js';
 
 export interface AppContext {
   settings: SettingsStore;
@@ -89,6 +91,12 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
     annotations: (mediaId) => ctx.window()?.webContents.send(IPC.annotationsChangedEvent, mediaId),
     briefs: syncBriefFiles,
     interpretations: syncInterp,
+    pieces: (id, kind) => {
+      if (ctx.currentProject !== project) return;
+      ctx.window()?.webContents.send(IPC.piecesChangedEvent, { id, kind });
+      // A piece folder made or removed outside the app changes the file tree too.
+      if (kind === 'files') notifyProjectChanged(ctx);
+    },
   });
   // Files written while the app was closed.
   syncBriefFiles();
@@ -121,6 +129,16 @@ export function mcpBackend(ctx: AppContext): McpBackend {
       project: () => notifyProjectChanged(ctx),
     },
   };
+}
+
+/** A patch from the window, as plain data (the store checks every value). */
+function sanitizePatch(patch: unknown): PieceParamsPatch {
+  const p = (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>;
+  const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+  const values = obj(p.values);
+  const format = obj(p.format);
+  const reset = Array.isArray(p.reset) ? p.reset.filter((k): k is string => typeof k === 'string') : undefined;
+  return { ...(values && { values }), ...(format && { format }), ...(reset && { reset }) };
 }
 
 async function asResult<T>(work: () => Promise<T>): Promise<Result<T>> {
@@ -550,6 +568,28 @@ export function registerIpc(ctx: AppContext): void {
       const decision = (feedback as { decision?: unknown } | null)?.decision;
       const action = decision === 'confirmed' ? 'interpretation.confirm' : decision === 'rejected' ? 'interpretation.reject' : 'interpretation.revise';
       ctx.diag?.ui(action, { brief: String(briefId) }, { detail: { revision: result.value.revision } });
+    }
+    return result;
+  });
+
+  // Pieces: template folders in the project (section 9.2).
+  const piecesChanged = (id: string | null, kind: 'params' | 'files') => ctx.window()?.webContents.send(IPC.piecesChangedEvent, { id, kind });
+  handle(IPC.piecesList, () => asResult(() => listPieces(requireProject(ctx))));
+  handle(IPC.piecesGet, (_e, id: string) => asResult(() => readPiece(requireProject(ctx), String(id))));
+  handle(IPC.piecesTemplates, () => listBuiltinTemplates(builtinTemplatesDir()));
+  handle(IPC.piecesCreate, async (_e, template: string) => {
+    const result = await asResult(() => createPiece(requireProject(ctx), builtinTemplatesDir(), String(template)));
+    if (result.ok) {
+      piecesChanged(result.value.id, 'files');
+      notifyProjectChanged(ctx);
+      ctx.diag?.ui('piece.create', { piece: result.value.id }, { detail: { template: String(template) } });
+    }
+    return result;
+  });
+  handle(IPC.piecesSetParams, async (_e, id: string, patch: PieceParamsPatch) => {
+    const result = await asResult(() => setPieceParams(requireProject(ctx), String(id), sanitizePatch(patch)));
+    if (result.ok) {
+      ctx.diag?.ui('piece.params', { piece: result.value.id }, { detail: { keys: [...Object.keys(patch?.values ?? {}), ...(patch?.reset ?? [])].slice(0, 20), format: patch?.format !== undefined } });
     }
     return result;
   });

@@ -11,6 +11,7 @@ import { extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { protocol } from 'electron';
 import { MEDIA_SCHEME } from '../shared/media-url.js';
+import { TEMPLATE_SCHEME } from '../shared/template-bridge.js';
 
 const CONTENT_TYPES: Record<string, string> = {
   '.mp4': 'video/mp4',
@@ -31,10 +32,11 @@ const CONTENT_TYPES: Record<string, string> = {
   '.opus': 'audio/ogg',
 };
 
-/** Must run before app `ready`. */
-export function registerMediaScheme(): void {
+/** The app's URL schemes: media files and template pages. Must run before app `ready`, once. */
+export function registerAppSchemes(): void {
   protocol.registerSchemesAsPrivileged([
     { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+    { scheme: TEMPLATE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
   ]);
 }
 
@@ -57,36 +59,48 @@ export function parseRange(header: string | null, size: number): { start: number
   return { start, end };
 }
 
+/** Content type of a media file by its extension. */
+export function mediaContentType(file: string): string {
+  return CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+}
+
+/** A file as a response, with HTTP Range support (also used by the template protocol). */
+export async function serveFile(request: Request, file: string, contentType: string, extraHeaders: Record<string, string> = {}): Promise<Response> {
+  let size: number;
+  try {
+    const st = await stat(file);
+    if (!st.isFile()) return new Response('not a file', { status: 404 });
+    size = st.size;
+  } catch {
+    return new Response('file is missing', { status: 404 });
+  }
+  const headers: Record<string, string> = {
+    'Accept-Ranges': 'bytes',
+    'Content-Type': contentType,
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'no-cache',
+    ...extraHeaders,
+  };
+  const range = parseRange(request.headers.get('range'), size);
+  if (range === 'invalid') {
+    return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+  }
+  if (request.method === 'HEAD' || size === 0) {
+    return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(size) } });
+  }
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  const body = Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream<Uint8Array>;
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  headers['Content-Length'] = String(end - start + 1);
+  return new Response(body, { status: range ? 206 : 200, headers });
+}
+
 export function handleMediaProtocol(resolveFile: (id: string) => string | undefined): void {
   protocol.handle(MEDIA_SCHEME, async (request) => {
     const url = new URL(request.url);
     const id = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
     const file = url.hostname === 'media' ? resolveFile(id) : undefined;
     if (!file) return new Response('unknown media', { status: 404 });
-
-    let size: number;
-    try {
-      size = (await stat(file)).size;
-    } catch {
-      return new Response('media file is missing', { status: 404 });
-    }
-    const headers: Record<string, string> = {
-      'Accept-Ranges': 'bytes',
-      'Content-Type': CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-cache',
-    };
-    const range = parseRange(request.headers.get('range'), size);
-    if (range === 'invalid') {
-      return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
-    }
-    if (request.method === 'HEAD') {
-      return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(size) } });
-    }
-    const { start, end } = range ?? { start: 0, end: size - 1 };
-    const body = Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream<Uint8Array>;
-    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-    headers['Content-Length'] = String(end - start + 1);
-    return new Response(body, { status: range ? 206 : 200, headers });
+    return serveFile(request, file, mediaContentType(file));
   });
 }

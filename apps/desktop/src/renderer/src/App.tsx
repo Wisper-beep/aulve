@@ -39,6 +39,8 @@ import {
   FolderAdd20Regular,
   FolderOpen20Regular,
   Image16Regular,
+  MoviesAndTv16Regular,
+  MoviesAndTv20Regular,
   MusicNote216Regular,
   NoteEdit20Regular,
   SplitVertical16Regular,
@@ -58,6 +60,7 @@ import {
   createTimeline,
   formatFrame,
   interpretationFileName,
+  localize,
 } from '@aulve/core';
 import type {
   AnalysisResultInfo,
@@ -100,6 +103,9 @@ import { Inspector, isEngineBusy } from './components/Inspector';
 import { AnnotationsView } from './components/AnnotationsView';
 import { FileTree } from './components/FileTree';
 import { MediaPanel } from './components/MediaPanel';
+import { ParamPanel } from './components/ParamPanel';
+import { PiecePane } from './components/PiecePane';
+import { PiecesPanel } from './components/PiecesPanel';
 import { TabBar, type TabItem } from './components/TabBar';
 import { TitleBar } from './components/TitleBar';
 import { folderName } from './components/common';
@@ -115,6 +121,7 @@ import { LocalEdits } from './local-edits';
 import { useShellStyles } from './styles';
 import { darkTheme, lightTheme } from './theme';
 import { useAnalysis } from './useAnalysis';
+import { usePieces } from './usePieces';
 
 const api = window.aulve;
 /** The engine's track follows at most this many frames (analyses/track.py MAX_FRAMES). */
@@ -131,7 +138,7 @@ const TOOLS: Array<[Tool, ReactElement, MessageKey]> = [
 ];
 
 /** A tab key that names a media (not a brief or an analysis result). */
-const isMediaKey = (key: string) => !key.startsWith('brief:') && !key.startsWith('result:');
+const isMediaKey = (key: string) => !key.startsWith('brief:') && !key.startsWith('result:') && !key.startsWith('piece:');
 
 /** A result from the catalog shown as if from a task (its images are read by result file). */
 function resultTask(info: AnalysisResultInfo): AnalysisTask {
@@ -173,6 +180,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
   const [engine, setEngine] = useState<EngineState>({ phase: 'idle' });
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const pieces = usePieces(project?.dir ?? null, (error) => setNotice(errorNotice(t, error)));
+  /** Where each piece tab was left. */
+  const pieceFrames = useRef(new Map<string, number>());
   useEffect(() => {
     if (!notice || notice.intent === 'error') return;
     const ms = notice.action ? 10_000 : notice.intent === 'success' ? 6_000 : 8_000;
@@ -887,11 +897,25 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     return info ? resultTask(info) : (resultTasks[key] ?? null);
   };
   const pageResult = pageTab?.startsWith('result:') ? resultOf(pageTab) : null;
+  const pagePieceId = pageTab?.startsWith('piece:') ? pageTab.slice('piece:'.length) : null;
+  const pagePiece = pagePieceId ? (pieces.pieces.find((p) => p.id === pagePieceId) ?? null) : null;
+  const openPiece = (id: string) => openTab(`piece:${id}`);
+  const createPiece = async (template: string) => {
+    const piece = await pieces.create(template);
+    if (!piece) return;
+    openPiece(piece.id);
+    setNotice({ intent: 'success', title: t('pieces.created', { id: piece.id }) });
+  };
   const tabItems: TabItem[] = tabs.flatMap((key): TabItem[] => {
     if (key.startsWith('brief:')) {
       const b = briefs.briefs.find((x) => `brief:${x.id}` === key);
       const id = key.slice('brief:'.length);
       return [{ key, label: b?.title || id, sub: id, icon: <DocumentText16Regular />, title: b?.title }];
+    }
+    if (key.startsWith('piece:')) {
+      const id = key.slice('piece:'.length);
+      const p = pieces.pieces.find((x) => x.id === id);
+      return [{ key, label: (p && localize(p.name, settings.language)) || id, sub: id, icon: <MoviesAndTv16Regular />, title: p?.path ?? `templates/${id}` }];
     }
     if (key.startsWith('result:')) {
       const task = resultOf(key);
@@ -954,8 +978,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     void patchAnnotation(bound.id, { at });
   };
   // The keyboard handler is registered once per media; it reads the latest state and actions here.
-  const uiRef = useRef({ tool, selectedAnn, composerOpen: composer !== null });
-  uiRef.current = { tool, selectedAnn, composerOpen: composer !== null };
+  const uiRef = useRef({ tool, selectedAnn, composerOpen: composer !== null, pageOpen: pageTab !== null });
+  uiRef.current = { tool, selectedAnn, composerOpen: composer !== null, pageOpen: pageTab !== null };
   const actionsRef = useRef({ addRange, addComment, deleteAnnotation, openComposer });
   actionsRef.current = { addRange, addComment, deleteAnnotation, openComposer };
 
@@ -971,6 +995,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (uiRef.current.composerOpen) return; // the dialog handles its own keys
+      if (uiRef.current.pageOpen) return; // a page (brief, result, piece) is in front of the media
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         actionsRef.current.openComposer();
@@ -1168,6 +1193,14 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               testId="nav-briefs"
               badge={project && awaiting > 0 ? <CounterBadge count={awaiting} size="small" color="brand" className={styles.navBadge} data-testid="nav-briefs-awaiting" /> : null}
             />
+            <NavButton
+              icon={<MoviesAndTv20Regular />}
+              label={t('nav.pieces')}
+              active={panel === 'pieces' && project !== null}
+              disabled={!project}
+              onClick={() => setPanel((p) => (p === 'pieces' ? null : 'pieces'))}
+              testId="nav-pieces"
+            />
           </nav>
 
           {project && panel !== null && (
@@ -1199,6 +1232,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                 </>
               ) : panel === 'annotations' ? (
                 <AnnotationsView annotations={allAnnotations} media={media} selectedId={selectedAnn} onOpen={openAnnotation} />
+              ) : panel === 'pieces' ? (
+                <PiecesPanel pieces={pieces.pieces} templates={pieces.templates} activeId={pagePieceId} onOpen={openPiece} onCreate={(tpl) => void createPiece(tpl)} />
               ) : (
                 <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
               )}
@@ -1230,7 +1265,25 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             )}
             {pageTab && (
               <div className={styles.page} data-testid="tab-page" data-tab={pageTab}>
-                {pageTab.startsWith('brief:') ? (
+                {pagePieceId ? (
+                  pagePiece && !pagePiece.error && pagePiece.format ? (
+                    <PiecePane
+                      key={pagePiece.id}
+                      piece={pagePiece}
+                      values={pieces.values(pagePiece)}
+                      fileVersion={pieces.fileVersion(pagePiece.id)}
+                      active
+                      initialFrame={pieceFrames.current.get(pagePiece.id) ?? 0}
+                      timelineHeight={timelineHeight}
+                      theme={settings.theme}
+                      onFrame={(f) => pieceFrames.current.set(pagePiece.id, f)}
+                    />
+                  ) : pagePiece?.error ? (
+                    <EmptyHint icon={<MoviesAndTv20Regular />} text={`${t('piece.cannotRun')} ${pagePiece.error.message}${pagePiece.error.hint ? ` ${pagePiece.error.hint}` : ''}`} />
+                  ) : (
+                    <EmptyHint icon={<MoviesAndTv20Regular />} text={t('tabs.missing')} />
+                  )
+                ) : pageTab.startsWith('brief:') ? (
                   pageBrief ? (
                     <div className={styles.pageInner}>{renderBrief(pageBrief, true)}</div>
                   ) : (
@@ -1425,7 +1478,16 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               handle={<ResizeHandle edge="left" value={sizes.inspector} onChange={(v) => setSize('inspector', v)} onReset={() => resetSize('inspector')} label={t('layout.resizeInspector')} />}
               top={
                 // A brief open in a tab is not shown twice: the panel goes back to the media's annotations.
-                panel === 'briefs' && activeBrief && pageTab !== `brief:${activeBrief.id}` ? (
+                pagePiece && !pagePiece.error ? (
+                  <ParamPanel
+                    piece={pagePiece}
+                    values={pieces.values(pagePiece)}
+                    media={media}
+                    onValue={(key, value) => pieces.setValue(pagePiece.id, key, value)}
+                    onReset={(key) => pieces.reset(pagePiece.id, key)}
+                    onFormat={(patch) => pieces.setFormat(pagePiece.id, patch)}
+                  />
+                ) : panel === 'briefs' && activeBrief && pageTab !== `brief:${activeBrief.id}` ? (
                   renderBrief(activeBrief, false)
                 ) : active && frameTimeline ? (
                   <AnnotationPanel

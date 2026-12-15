@@ -33,6 +33,9 @@ extraResources:
     to: bin
   - from: ../../LICENSE
     to: LICENSE
+  # Built-in templates (src/main/paths.ts builtinTemplatesDir).
+  - from: resources/templates
+    to: templates
 win:
   target: [nsis]
 nsis:

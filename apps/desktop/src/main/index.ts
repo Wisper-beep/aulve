@@ -9,17 +9,20 @@ import { EngineManager } from './engine/manager.js';
 import { type AppContext, EMPTY_UI, createAndRemember, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
 import { IPC } from '../shared/api.js';
 import { McpManager } from './mcp/manager.js';
-import { handleMediaProtocol, registerMediaScheme } from './media-protocol.js';
+import { handleMediaProtocol, registerAppSchemes } from './media-protocol.js';
 import { absoluteMediaPath } from './project/media-store.js';
 import { engineDir, engineEnvDir, logDir, mcpTokenFile, pythonInstallDir, settingsFile, uvCandidates } from './paths.js';
 import { SettingsStore } from './settings.js';
 import { titleBarOptions } from './window-chrome.js';
+import { pieceDir } from './templates/piece-store.js';
+import { guardTemplateFrames, handleTemplateProtocol } from './templates/protocol.js';
+import templateRuntime from 'virtual:aulve-template-runtime';
 import windowIcon from '../../resources/icon.png?asset';
 
 const smokeMode = process.argv.includes('--smoke');
 
 app.setName('Aulve');
-registerMediaScheme();
+registerAppSchemes();
 if (process.env.AULVE_USER_DATA) app.setPath('userData', resolve(process.env.AULVE_USER_DATA));
 
 if (!smokeMode && !app.requestSingleInstanceLock()) {
@@ -60,6 +63,7 @@ function createWindow(theme: 'dark' | 'light'): BrowserWindow {
     if (url.startsWith('https://')) void shell.openExternal(url);
     return { action: 'deny' };
   });
+  guardTemplateFrames(win.webContents);
   const devUrl = process.env.ELECTRON_RENDERER_URL;
   win.webContents.on('will-navigate', (event, url) => {
     if (!devUrl || !url.startsWith(devUrl)) event.preventDefault();
@@ -136,10 +140,16 @@ async function main(): Promise<void> {
     ...(diag && { onCall: (e) => diag.mcpCall(e), onRejected: (status, reason) => diag.mcpRejected(status, reason) }),
   });
   registerIpc(ctx);
-  handleMediaProtocol((id) => {
+  const mediaFile = (id: string) => {
     const project = ctx.currentProject;
     const ref = project?.manifest.media.find((m) => m.id === id);
     return project && ref ? absoluteMediaPath(project.dir, ref) : undefined;
+  };
+  handleMediaProtocol(mediaFile);
+  handleTemplateProtocol({
+    runtime: templateRuntime,
+    pieceDir: (id) => (ctx.currentProject ? pieceDir(ctx.currentProject, id) : undefined),
+    mediaFile,
   });
 
   if (smokeMode) {

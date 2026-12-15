@@ -9,11 +9,15 @@ import type {
   Brief,
   BriefPatch,
   Interpretation,
+  LocalizedText,
   MediaRef,
   NewAnnotation,
   NewBrief,
   NewFeedback,
+  ParamDef,
+  ParamValue,
   PeaksFile,
+  PieceFormat,
   ProjectManifest,
   TimelineFile,
 } from '@aulve/core';
@@ -41,6 +45,51 @@ export interface SentBrief {
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: AulveErrorInfo };
+
+/**
+ * A piece: a template folder in the project, templates/<id>/ (docs/01-DESIGN.md section 9.2).
+ * A piece that cannot run (no or a broken template.json) has `error` and no template fields.
+ */
+export interface PieceView {
+  id: string;
+  /** Project-relative folder: templates/<id>. */
+  path: string;
+  template?: string;
+  name?: LocalizedText;
+  description?: LocalizedText;
+  /** The page, relative to the folder. */
+  entry?: string;
+  format?: PieceFormat;
+  params?: ParamDef[];
+  /** Every parameter's value (the default where params.json has none or a wrong one). */
+  values?: Record<string, ParamValue>;
+  /** What was wrong in params.json; the piece still runs, with defaults there. */
+  issues: string[];
+  error?: AulveErrorInfo;
+}
+
+export interface PieceParamsPatch {
+  values?: Record<string, unknown>;
+  format?: Partial<PieceFormat>;
+  /** Keys to set back to the template's default. */
+  reset?: string[];
+}
+
+/** A template that comes with Aulve. */
+export interface TemplateInfo {
+  template: string;
+  name: LocalizedText;
+  description?: LocalizedText;
+  format: PieceFormat;
+  paramCount: number;
+}
+
+/** Files of a piece changed outside the app: only params.json (`params`) or anything else (`files`). */
+export interface PieceChange {
+  /** null when the platform did not say which piece. */
+  id: string | null;
+  kind: 'params' | 'files';
+}
 
 export type Language = 'zh-CN' | 'en';
 export type ThemeName = 'dark' | 'light';
@@ -380,7 +429,7 @@ export interface MediaPeaks {
 
 /** A frame range on one media, both ends included. */
 /** What the left side bar shows (the activity bar picks it). */
-export type SidePanel = 'media' | 'annotations' | 'briefs';
+export type SidePanel = 'media' | 'annotations' | 'briefs' | 'pieces';
 
 export interface Selection {
   mediaId: string;
@@ -530,6 +579,16 @@ export interface AulveApi {
     send(id: string): Promise<Result<SentBrief>>;
     onChanged(listener: () => void): () => void;
   };
+  pieces: {
+    list(): Promise<Result<PieceView[]>>;
+    get(id: string): Promise<Result<PieceView>>;
+    /** Templates that come with Aulve. */
+    templates(): Promise<TemplateInfo[]>;
+    /** Make a piece from a built-in template (copied into templates/). */
+    create(template: string): Promise<Result<PieceView>>;
+    setParams(id: string, patch: PieceParamsPatch): Promise<Result<PieceView>>;
+    onChanged(listener: (change: PieceChange) => void): () => void;
+  };
   interpretations: {
     /** The agent's interpretation of a brief; `null` until it writes one. */
     get(briefId: string): Promise<Result<InterpretationView>>;
@@ -594,6 +653,12 @@ export const IPC = {
   interpretationsGet: 'interpretations:get',
   interpretationsRespond: 'interpretations:respond',
   interpretationsChangedEvent: 'interpretations:changed-event',
+  piecesList: 'pieces:list',
+  piecesGet: 'pieces:get',
+  piecesTemplates: 'pieces:templates',
+  piecesCreate: 'pieces:create',
+  piecesSetParams: 'pieces:set-params',
+  piecesChangedEvent: 'pieces:changed-event',
   uiReport: 'ui:report',
   mcpState: 'mcp:state',
   mcpStateEvent: 'mcp:state-event',

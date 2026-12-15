@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PROJECT_SCHEMA_ID, ProjectManifestSchema, newProjectManifest, projectManifestJsonSchema } from '../src/index.js';
+import { PROJECT_SCHEMA_ID, ProjectManifestSchema, newProjectManifest, projectManifestJsonSchema, renderBackendOf } from '../src/index.js';
 
 describe('project manifest', () => {
   it('creates a valid manifest with defaults', () => {
@@ -10,7 +10,7 @@ describe('project manifest', () => {
       created_at: '2026-12-05T10:00:00.000Z',
       aulve_version: '0.0.1',
       media: [],
-      render: { backend: 'remotion' },
+      render: { backend: 'capture' },
       references: [],
     });
   });
@@ -24,7 +24,13 @@ describe('project manifest', () => {
       media: [{ id: 'm1', path: 'media/a.mp4', future: true }],
     });
     expect(parsed).toMatchObject({ future_field: { a: 1 }, media: [{ id: 'm1', future: true }] });
-    expect(parsed.render.backend).toBe('remotion');
+    expect(parsed.render.backend).toBe('capture');
+  });
+
+  it('reads the pre-M3 placeholder backend as capture', () => {
+    expect(renderBackendOf({ render: { backend: 'remotion' } })).toBe('capture');
+    expect(renderBackendOf({ render: { backend: 'capture' } })).toBe('capture');
+    expect(renderBackendOf({ render: { backend: 'blender' } })).toBeNull();
   });
 
   it('rejects a manifest from another schema version', () => {

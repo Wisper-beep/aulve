@@ -12,7 +12,7 @@ Aulve 是一个和 AI agent 一起做视频、改视频的桌面工作台。不�
 
 不接 AI 也能用：逐帧准确的播放器、标注和分析工具（切点、运动、节拍、卡点、联系表、对比、追踪）都可以单独使用。
 
-> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）还没做。版本号是 0.0.x 期间，文件格式可能还会变。
+> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）正在做：模板的实时预览和参数面板已经能用，渲染成视频文件还没做。版本号是 0.0.x 期间，文件格式可能还会变。
 
 ## 工作方式
 
@@ -162,4 +162,4 @@ Aulve 使用 [Apache-2.0](LICENSE) 许可证。
 
 截图中的画面来自 [Sintel](https://durian.blender.org) 和 [Tears of Steel](https://mango.blender.org)，© Blender Foundation，按 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) 许可使用。引擎测试用的音乐是 CC0，来源列在 `engine/tests/data/real-music/music.json`。
 
-渲染（M3）计划先用 [Remotion](https://www.remotion.dev/)。Remotion 有自己的许可证，部分公司需要购买商业许可；渲染后端会做成可替换的。
+模板与渲染（M3）用 Aulve 自己的渲染器：模板是一个网页，由 Electron 的 Chromium 逐帧画出，再由引擎编码（渲染成文件是下一步）。默认安装的组件都是宽松许可证，只有 PyAV 安装包里自带的 x264、x265 编码库是 GPL（见 [THIRD_PARTY.md](THIRD_PARTY.md)）。

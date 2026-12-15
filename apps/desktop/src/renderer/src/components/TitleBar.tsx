@@ -184,6 +184,9 @@ export function TitleBar(p: TitleBarProps) {
               <MenuItem disabled={!p.project} onClick={() => p.onPanel('briefs')}>
                 {t('nav.briefs')}
               </MenuItem>
+              <MenuItem disabled={!p.project} onClick={() => p.onPanel('pieces')} data-testid="menubar-view-pieces">
+                {t('nav.pieces')}
+              </MenuItem>
               <MenuDivider />
               <MenuItem icon={p.settings.theme === 'dark' ? <WeatherSunny20Regular /> : <WeatherMoon20Regular />} onClick={p.onToggleTheme} data-testid="cmd-theme">
                 {p.settings.theme === 'dark' ? t('cmd.themeLight') : t('cmd.themeDark')}

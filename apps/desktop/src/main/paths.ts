@@ -27,6 +27,14 @@ export function engineDir(): string {
   return join(repoRoot() ?? resolve(app.getAppPath(), '..', '..'), 'engine');
 }
 
+/** Templates that come with Aulve (resources/templates; copied into a project to make a piece). */
+export function builtinTemplatesDir(): string {
+  if (process.env.AULVE_TEMPLATES_DIR) return resolve(process.env.AULVE_TEMPLATES_DIR);
+  if (app.isPackaged) return join(process.resourcesPath, 'templates');
+  const root = repoRoot();
+  return root ? join(root, 'apps', 'desktop', 'resources', 'templates') : resolve(app.getAppPath(), 'resources', 'templates');
+}
+
 /** uv binaries to try before PATH: explicit override, then the copy shipped with the app. */
 export function uvCandidates(): string[] {
   const root = repoRoot();

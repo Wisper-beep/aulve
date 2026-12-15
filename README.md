@@ -12,7 +12,7 @@ Aulve is a desktop workbench for making and revising videos with AI agents. Inst
 
 It is useful without AI as well: the frame-accurate player, the annotations and the analysis tools (cuts, motion, beats, sync, contact sheets, comparison, tracking) work on their own.
 
-> **Status: early development.** What is described here works, and the test suites pass on Windows, macOS and Linux in CI, but day-to-day use so far has been on Windows 11. There are no installers or releases yet: build it from source (below). Templates and rendering (milestone M3) are not done yet. File formats may still change while the version is 0.0.x.
+> **Status: early development.** What is described here works, and the test suites pass on Windows, macOS and Linux in CI, but day-to-day use so far has been on Windows 11. There are no installers or releases yet: build it from source (below). Templates and rendering (milestone M3) are in progress: templates with a live preview and a parameter panel work, rendering to a video file is not done yet. File formats may still change while the version is 0.0.x.
 
 ## How it works
 
@@ -162,4 +162,4 @@ Aulve is licensed under [Apache-2.0](LICENSE).
 
 The screenshots show [Sintel](https://durian.blender.org) and [Tears of Steel](https://mango.blender.org), © Blender Foundation, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The music in the engine's tests is CC0; its sources are listed in `engine/tests/data/real-music/music.json`.
 
-Rendering (M3) is planned with [Remotion](https://www.remotion.dev/) as the first backend. Remotion has its own license, which requires a paid license for some companies; the render backend will be replaceable.
+Templates and rendering (M3) use Aulve's own renderer: the template is a web page, Electron's Chromium draws it frame by frame and the engine will encode the frames (rendering to a file is the next step). Everything in the default install has a permissive license, apart from the x264 and x265 encoders inside PyAV's wheels (see [THIRD_PARTY.md](THIRD_PARTY.md)).

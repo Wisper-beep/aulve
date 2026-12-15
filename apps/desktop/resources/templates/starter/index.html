@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+      body { display: grid; place-items: center; font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      #title { font-weight: 700; letter-spacing: -0.02em; white-space: pre-wrap; text-align: center; }
+    </style>
+    <!-- The runtime: Aulve.composition, interpolate, spring, easings. -->
+    <script src="/__aulve/runtime.js"></script>
+  </head>
+  <body>
+    <div id="title"></div>
+    <script>
+      const title = document.getElementById('title');
+
+      Aulve.composition({
+        // Runs at load and again whenever a parameter changes.
+        setup({ params }) {
+          document.body.style.background = params.background;
+          title.textContent = params.title;
+          title.style.color = params.color;
+          title.style.fontSize = `${params.size}px`;
+        },
+        // Draws one frame from its number alone: any frame, in any order.
+        render({ frame, params }) {
+          const ease = Aulve.easing(params.easing);
+          const t = Aulve.interpolate(frame, [0, params.enterFrames], [0, 1], { easing: ease });
+          title.style.opacity = String(t);
+          title.style.transform = `translateY(${(1 - t) * params.distance}px)`;
+        },
+      });
+    </script>
+  </body>
+</html>

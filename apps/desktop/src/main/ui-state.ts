@@ -18,7 +18,7 @@ export function sanitizeUiState(raw: unknown): UiState {
     selection: start !== null && end !== null && end >= start ? { start, end } : null,
     selectedAnnotation: str(r.selectedAnnotation),
     activeBrief: str(r.activeBrief),
-    panel: r.panel === 'media' || r.panel === 'annotations' || r.panel === 'briefs' ? r.panel : null,
+    panel: r.panel === 'media' || r.panel === 'annotations' || r.panel === 'briefs' || r.panel === 'pieces' ? r.panel : null,
     playing: r.playing === true,
   };
 }

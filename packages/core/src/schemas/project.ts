@@ -34,7 +34,12 @@ export const ProjectManifestSchema = z.looseObject({
   /** Version of the Aulve app that created the project. */
   aulve_version: z.string().optional(),
   media: z.array(MediaRefSchema).default([]),
-  render: z.looseObject({ backend: z.string().min(1).default('remotion') }).default({ backend: 'remotion' }),
+  /**
+   * Render backend (section 9.1): `capture` is Aulve's own (the window draws each frame, the engine
+   * encodes). Projects made before M3 say `remotion`, a placeholder from when no backend existed;
+   * it reads as `capture` (renderBackendOf).
+   */
+  render: z.looseObject({ backend: z.string().min(1).default('capture') }).default({ backend: 'capture' }),
   references: z.array(ReferenceRepoSchema).default([]),
 });
 
@@ -64,11 +69,21 @@ export function newProjectManifest(name: string, options: { now?: Date; appVersi
     name: name.trim(),
     created_at: (options.now ?? new Date()).toISOString(),
     media: [],
-    render: { backend: 'remotion' },
+    render: { backend: 'capture' },
     references: [],
   };
   if (options.appVersion !== undefined) manifest.aulve_version = options.appVersion;
   return ProjectManifestSchema.parse(manifest);
+}
+
+/** Render backends this version has. */
+export const RENDER_BACKENDS = ['capture'] as const;
+export type RenderBackendId = (typeof RENDER_BACKENDS)[number];
+
+/** The backend a project renders with; null when it names one this version does not have. */
+export function renderBackendOf(manifest: Pick<ProjectManifest, 'render'>): RenderBackendId | null {
+  const id = manifest.render.backend === 'remotion' ? 'capture' : manifest.render.backend;
+  return (RENDER_BACKENDS as readonly string[]).includes(id) ? (id as RenderBackendId) : null;
 }
 
 export function projectManifestJsonSchema(): unknown {

@@ -92,7 +92,9 @@ export function CompanionPane({ item, annotations, initialFrame, timelineHeight,
   useEffect(() => {
     if (count > 0 && frame > count - 1) setFrame(count - 1);
   }, [count, frame]);
-  useEffect(() => onFrame(frame), [frame]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    onFrame(frame);
+  }, [frame]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = item.ref.label ?? item.absPath.split(/[\\/]/).pop() ?? item.ref.id;
   return (

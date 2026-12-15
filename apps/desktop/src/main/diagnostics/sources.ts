@@ -107,6 +107,8 @@ function targetOf(args: unknown): ActivityTarget | undefined {
   const id = str(a.id);
   if (id && /^b-\d+$/.test(id) && !t.brief) t.brief = id;
   if (annotation) t.annotation = annotation;
+  const piece = str(a.piece);
+  if (piece) t.piece = piece;
   if (task) t.task = task;
   if (at) t.at = at;
   if (Array.isArray(a.paths)) t.count = a.paths.length;

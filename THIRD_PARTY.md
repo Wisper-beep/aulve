@@ -22,11 +22,11 @@ Build and test tools, not shipped: electron-vite, electron-builder, Vite, `@vite
 
 ## The analysis engine
 
-Installed from PyPI by uv into the app's user data folder on first start; not part of the app's package. Python itself (CPython, PSF License) is downloaded by uv the same way.
+Installed from PyPI by uv into the app's user data folder on first start; not part of the app's package, so the libraries bundled in these wheels (FFmpeg, x264, x265 and others) are downloaded on the user's machine and Aulve does not distribute them. Python itself (CPython, PSF License) is downloaded by uv the same way.
 
 | Package | License | Use |
 |---|---|---|
-| PyAV (`av`) | BSD-3-Clause; its wheels include an LGPL build of FFmpeg | Decoding, frame timestamps, audio, loudness (FFmpeg's `ebur128` filter), remuxing downloads |
+| PyAV (`av`) | BSD-3-Clause. Its wheels on PyPI include FFmpeg (configured as LGPL v3) together with the x264 and x265 encoders, which are GPL-2.0-or-later | Decoding, frame timestamps, audio, loudness (FFmpeg's `ebur128` filter), remuxing downloads, encoding renders (H.264 with x264 by default) |
 | NumPy | BSD-3-Clause | Everything numeric |
 | PySceneDetect (`scenedetect`) | BSD-3-Clause | Content scores for shot detection (the cut rules are Aulve's own) |
 | OpenCV (`opencv-python-headless`) | Apache-2.0 | Colour conversion, template matching for tracking, contact sheets. Its wheels include native libraries (FFmpeg among them) under their own licenses; Aulve does not read or write video with OpenCV |
@@ -53,6 +53,6 @@ Aulve borrows ideas, not code, from these projects:
 - **Test music** in `engine/tests/data/real-music/`: six excerpts of CC0 recordings from Wikimedia Commons. `music.json` lists each source page, author and checksum.
 - **Accuracy clips** (`npm run accuracy:real`, downloaded at run time, not in the repository) and **the screenshots** in `docs/images/`: [Big Buck Bunny](https://peach.blender.org), [Sintel](https://durian.blender.org), [Tears of Steel](https://mango.blender.org) and [Caminandes: Llama Drama](https://www.caminandes.com), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), from Wikimedia Commons. `engine/accuracy/real-video.json` lists the source pages.
 
-## Planned
+## Rendering
 
-Rendering (milestone M3) is planned with [Remotion](https://www.remotion.dev/) as the first backend. Remotion has its own license, which requires a paid license for some companies; the render backend will be replaceable, with [Revideo](https://github.com/redotvideo/revideo) (MIT) as a candidate.
+Templates are rendered by Aulve's own backend: Electron's Chromium draws each frame of the template's web page, and the engine encodes the frames with PyAV. No other renderer is needed. The render backend is replaceable; [Remotion](https://www.remotion.dev/), which has its own license (a paid license for companies of four or more people), may become an optional backend that users install themselves.

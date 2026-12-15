@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -18,7 +18,11 @@ const until = async (ok: () => boolean, ms = 3000) => {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'aulve 监听 '));
   events.length = 0;
-  watcher = watchProject(dir, { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b'), interpretations: (id) => events.push(`i:${id}`) }, 150);
+  watcher = watchProject(
+    dir,
+    { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b'), interpretations: (id) => events.push(`i:${id}`), pieces: (id, kind) => events.push(`p:${id}:${kind}`) },
+    150,
+  );
   // macOS (FSEvents) can miss writes made in the first moments after a watch starts; in the app the
   // watcher runs long before anyone writes, so give it that moment here too.
   await new Promise((r) => setTimeout(r, 250));
@@ -44,6 +48,19 @@ describe('project watcher', () => {
     expect(await until(() => events.some((e) => e.startsWith('i:')))).toBe(true);
     await new Promise((r) => setTimeout(r, 400));
     expect(events.every((e) => e === 'i:b-0003' || e === 'i:null')).toBe(true);
+  });
+
+  it("reports a piece's params.json apart from its other files, in subfolders too", async () => {
+    await mkdir(join(dir, 'templates', 'intro', 'assets'), { recursive: true });
+    await new Promise((r) => setTimeout(r, 400));
+    events.length = 0;
+    await writeTextAtomic(join(dir, 'templates', 'intro', 'params.json'), '{}');
+    expect(await until(() => events.some((e) => e.endsWith(':params')))).toBe(true);
+    await writeFile(join(dir, 'templates', 'intro', 'assets', 'logo.svg'), '<svg/>');
+    expect(await until(() => events.some((e) => e.endsWith(':files')))).toBe(true);
+    await new Promise((r) => setTimeout(r, 400));
+    // Some platforms report no file name; then every piece is reloaded.
+    expect(events.every((e) => ['p:intro:params', 'p:intro:files', 'p:null:files'].includes(e))).toBe(true);
   });
 
   it('ignores files that are not briefs, annotations or interpretations', async () => {

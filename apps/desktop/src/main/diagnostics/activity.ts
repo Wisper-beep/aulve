@@ -37,6 +37,8 @@ export interface ActivityTarget {
   other?: string;
   brief?: string;
   annotation?: string;
+  /** A piece (templates/<id>). */
+  piece?: string;
   task?: string;
   /** A project-relative file (an analysis result, a resource). */
   file?: string;
