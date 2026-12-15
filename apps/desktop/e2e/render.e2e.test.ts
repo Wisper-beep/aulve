@@ -77,10 +77,11 @@ with av.open(path) as c:
         for b in range(10):
             if a[8:24, b * 32 + 8 : b * 32 + 24, :3].mean() > 128: mark |= 1 << b
         out["marks"].append(mark)
+        # Rows 350-357: below the lowest box and its shadow (top 299 + 24, rotated, plus 14 px of blur).
         if out["color"] is None:
-            out["color"] = [round(v, 1) for v in a[330:350, 20:40, :3].reshape(-1, 3).mean(axis=0)]
+            out["color"] = [round(v, 1) for v in a[350:358, 20:40, :3].reshape(-1, 3).mean(axis=0)]
             if alpha:
-                out["alphaClear"] = round(float(a[330:350, 20:40, 3].mean()), 1)
+                out["alphaClear"] = round(float(a[350:358, 20:40, 3].mean()), 1)
                 out["alphaCell"] = round(float(a[8:24, 8:24, 3].mean()), 1)
 print(json.dumps(out))
 `;
