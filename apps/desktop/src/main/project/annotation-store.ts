@@ -26,6 +26,7 @@ import {
   resolveAnnotationAt,
 } from '@aulve/core';
 import type { OpenProject } from '../../shared/api.js';
+import { noteIdUsed, readIdMark } from './ids.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
 import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock as withLock } from './store-utils.js';
 
@@ -52,7 +53,7 @@ export async function readAnnotationsFile(projectDir: string, mediaId: string): 
   return parsed.data;
 }
 
-async function writeAnnotationsFile(projectDir: string, data: AnnotationsFile): Promise<void> {
+export async function writeAnnotationsFile(projectDir: string, data: AnnotationsFile): Promise<void> {
   await writeTextAtomic(annotationsPath(projectDir, data.media), toJsonText(data));
 }
 
@@ -141,7 +142,7 @@ export function addAnnotation(project: OpenProject, input: unknown, options: Sto
     if (n.links?.length) await checkLinks(project, undefined, n.links);
     const file = await readAnnotationsFile(project.dir, n.media);
     const annotation = AnnotationSchema.parse({
-      id: formatAnnotationId((await highestAnnotationNumber(project.dir)) + 1),
+      id: formatAnnotationId(Math.max(await highestAnnotationNumber(project.dir), await readIdMark(project.dir, 'annotation')) + 1),
       media: n.media,
       kind: n.kind,
       at: span.canonical,
@@ -184,6 +185,8 @@ export function removeAnnotation(project: OpenProject, id: string): Promise<Anno
     const { file, index } = await findAnnotation(project, id);
     const [removed] = file.annotations.splice(index, 1);
     await writeAnnotationsFile(project.dir, file);
+    // Its id stays taken: links, briefs and undo may still name it.
+    await noteIdUsed(project.dir, 'annotation', annotationNumber(id) ?? 0).catch(() => undefined);
     return removed as Annotation;
   });
 }

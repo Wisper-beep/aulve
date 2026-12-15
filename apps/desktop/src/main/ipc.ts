@@ -3,11 +3,12 @@ import { basename, join } from 'node:path';
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
 import { AulveError, type RenderOptionsInput, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
-import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type PieceParamsPatch, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
+import { type AnalysisRequest, type Annotation, type AppInfo, type DeleteDone, type DeleteTarget, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type PieceParamsPatch, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
 import { listAnalysisResults, loadResultImage, readResultByFile } from './analysis/catalog.js';
 import type { AnalysisTasks } from './analysis/tasks.js';
+import type { ActivityTarget } from './diagnostics/activity.js';
 import type { Diagnostics } from './diagnostics/index.js';
 import type { EngineManager } from './engine/manager.js';
 import type { McpManager } from './mcp/manager.js';
@@ -17,7 +18,9 @@ import { EMPTY_UI, sanitizeUiState } from './ui-state.js';
 import { briefPath, briefRelativePath, createBrief, listBriefs, markBriefSent, syncBriefs, updateBrief } from './project/brief-store.js';
 import { type InterpretationStoreOptions, readInterpretation, syncInterpretations, writeFeedback } from './project/interpretation-store.js';
 import { type StoreOptions, addAnnotation, listAnnotations, removeAnnotation, restoreAnnotation, updateAnnotation } from './project/annotation-store.js';
+import { planDelete, runDelete, undoDelete } from './project/deletion.js';
 import { fetchIntoProject } from './project/media-fetch.js';
+import { type SendToBin, emptyTrash } from './project/trash.js';
 import { MEDIA_EXTENSIONS, importMedia, listMedia, loadPeaks, loadTimeline, probeMedia } from './project/media-store.js';
 import { insideProject, listProjectDir } from './project/project-files.js';
 import { titleBarOverlay } from './window-chrome.js';
@@ -41,6 +44,8 @@ export interface AppContext {
   watcher: ProjectWatcher | null;
   /** The run log, the activity history and the diagnostics package (null in unit tests and smoke runs). */
   diag?: Diagnostics | null;
+  /** Where deleted things end up after .aulve/trash: the system recycle bin (unset: they stay in .aulve/trash). */
+  sendToBin?: SendToBin;
 }
 
 /** Direct writes to interpretation files, as the activity history sees them (who wrote them is not known). */
@@ -65,7 +70,11 @@ export function storeOptionsFor(project: OpenProject, ctx?: AppContext): StoreOp
 export function setCurrentProject(ctx: AppContext, project: OpenProject | null): void {
   ctx.watcher?.close();
   ctx.watcher = null;
+  const previous = ctx.currentProject;
   ctx.currentProject = project;
+  // Deletions of the project left are no longer undone; those of the one opened were left last time.
+  if (previous && previous.dir !== project?.dir) emptyTrashOf(ctx, previous.dir);
+  if (project && project.dir !== previous?.dir) emptyTrashOf(ctx, project.dir);
   // Analyses of the previous project are of no use now.
   ctx.tasks.cancelOthers(project?.dir ?? null);
   ctx.renders?.cancelOthers(project?.dir ?? null);
@@ -105,6 +114,50 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   // Files written while the app was closed.
   syncBriefFiles();
   syncInterp(null);
+}
+
+/** Send a project's deleted things on to the recycle bin (in the background; one refused stays). */
+export function emptyTrashOf(ctx: AppContext, projectDir: string, keep?: string): Promise<void> {
+  if (!ctx.sendToBin) return Promise.resolve();
+  return emptyTrash(projectDir, ctx.sendToBin, keep)
+    .then((r) => {
+      if (r.failed > 0) ctx.diag?.ipcError('deletion', { code: 'E_RECYCLE_BIN', message: `${r.failed} deleted item(s) stay in .aulve/trash: the recycle bin refused them` });
+    })
+    .catch(() => undefined);
+}
+
+/** A deletion target from the window, as plain data (the store checks it). */
+function sanitizeTarget(target: unknown): DeleteTarget {
+  const o = (target && typeof target === 'object' ? target : {}) as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  switch (o.kind) {
+    case 'media':
+    case 'brief':
+    case 'piece':
+      return { kind: o.kind, id: text(o.id) };
+    case 'render':
+      return { kind: 'render', file: text(o.file) };
+    case 'path':
+      return { kind: 'path', path: text(o.path) };
+    default:
+      throw new AulveError('E_BAD_TARGET', 'Nothing to delete');
+  }
+}
+
+/** The activity history's words for a deletion. */
+function deletionActivity(target: DeleteTarget): { action: string; target: ActivityTarget } {
+  switch (target.kind) {
+    case 'media':
+      return { action: 'media.remove', target: { media: target.id } };
+    case 'brief':
+      return { action: 'brief.delete', target: { brief: target.id } };
+    case 'piece':
+      return { action: 'piece.delete', target: { piece: target.id } };
+    case 'render':
+      return { action: 'render.delete', target: { file: target.file } };
+    case 'path':
+      return { action: 'file.delete', target: { file: target.path } };
+  }
 }
 
 /** App state and actions for the MCP tools. */
@@ -515,6 +568,56 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.annotationsUpdate, (_e, id: string, patch: unknown) => annotationWrite('annotation.update', (p) => updateAnnotation(p, String(id), patch, annotationOptions(p))));
   handle(IPC.annotationsRemove, (_e, id: string) => annotationWrite('annotation.remove', (p) => removeAnnotation(p, String(id))));
   handle(IPC.annotationsRestore, (_e, annotation: unknown) => annotationWrite('annotation.restore', (p) => restoreAnnotation(p, annotation)));
+
+  // Deleting (project/deletion.ts): planned, confirmed in the window, undoable until the next one.
+  const deleteDeps = (p: OpenProject) => ({ rendering: (piece: string) => ctx.renders?.rendering(p.dir, piece) ?? false });
+  const afterDelete = (done: DeleteDone) => {
+    notifyProjectChanged(ctx); // the media list and the file tree
+    const w = ctx.window()?.webContents;
+    w?.send(IPC.annotationsChangedEvent, null);
+    w?.send(IPC.briefsChangedEvent);
+    w?.send(IPC.interpretationsChangedEvent, done.target.kind === 'brief' ? done.target.id : null);
+    // A piece's own folder: its page reloads; else only the list (a sound's media may be gone).
+    w?.send(IPC.piecesChangedEvent, done.target.kind === 'piece' ? { id: done.target.id, kind: 'files' } : { id: null, kind: 'params' });
+  };
+  handle(IPC.deletionPlan, (_e, target: unknown) =>
+    asResult(() => {
+      const p = requireProject(ctx);
+      return planDelete(p, sanitizeTarget(target), deleteDeps(p));
+    }),
+  );
+  handle(IPC.deletionRun, async (_e, target: unknown, options: unknown) => {
+    const result = await asResult(async () => {
+      const p = requireProject(ctx);
+      const t = sanitizeTarget(target);
+      const deleteFile = !!(options && typeof options === 'object' && (options as { deleteFile?: unknown }).deleteFile === true);
+      // Analyses of media that go are stopped first (they hold its file open).
+      const plan = await planDelete(p, t, deleteDeps(p));
+      const media = plan.target.kind === 'media' ? [plan.target.id] : plan.media ? [plan.media] : [];
+      for (const task of ctx.tasks.list(p.dir)) {
+        if (media.includes(String(task.meta.media)) && (task.state === 'queued' || task.state === 'running')) await ctx.tasks.cancel(task.taskId).catch(() => undefined);
+      }
+      return { p, plan, done: await runDelete(p, t, { deleteFile }, deleteDeps(p)), deleteFile };
+    });
+    if (!result.ok) return result;
+    const { p, plan, done, deleteFile } = result.value;
+    afterDelete(done);
+    const a = deletionActivity(done.target);
+    ctx.diag?.ui(a.action, a.target, {
+      dir: p.dir,
+      detail: { ...(plan.annotations !== undefined && { annotations: plan.annotations }), ...(done.target.kind === 'media' && { file: deleteFile }), ...(plan.status && { status: plan.status }), ...(done.media.length > 0 && { media: done.media }) },
+    });
+    void emptyTrashOf(ctx, p.dir, done.op); // only the last deletion stays undoable
+    return { ok: true, value: done } satisfies Result<DeleteDone>;
+  });
+  handle(IPC.deletionUndo, async (_e, op: unknown) => {
+    const result = await asResult(() => undoDelete(requireProject(ctx), String(op)));
+    if (result.ok) {
+      afterDelete(result.value);
+      ctx.diag?.ui('delete.undo', deletionActivity(result.value.target).target, { detail: { kind: result.value.target.kind } });
+    }
+    return result;
+  });
 
   // Briefs. "Send" marks a draft as sent and copies the guidance text for the harness.
   const briefsChanged = () => ctx.window()?.webContents.send(IPC.briefsChangedEvent);

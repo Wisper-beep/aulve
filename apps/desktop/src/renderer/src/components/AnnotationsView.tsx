@@ -4,13 +4,14 @@
  * opens the media's tab, goes to the annotation's frame, selects its range and makes its region on
  * the frame flash once.
  */
-import { Caption1, Dropdown, Input, Option, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Caption1, Dropdown, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Option, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
   ArrowUpRight16Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
   Circle16Regular,
   Comment16Regular,
+  Delete20Regular,
   Image16Regular,
   Link16Regular,
   NoteEdit20Regular,
@@ -105,11 +106,13 @@ export interface AnnotationsViewProps {
   media: MediaItem[];
   selectedId: string | null;
   onOpen: (a: Annotation) => void;
+  /** Take a tag off every annotation (offered on right click of a tag). */
+  onRemoveTag: (tag: string) => void;
 }
 
 type MarkFilter = 'all' | 'keep' | 'change' | 'none';
 
-export function AnnotationsView({ annotations, media, selectedId, onOpen }: AnnotationsViewProps) {
+export function AnnotationsView({ annotations, media, selectedId, onOpen, onRemoveTag }: AnnotationsViewProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -232,10 +235,21 @@ export function AnnotationsView({ annotations, media, selectedId, onOpen }: Anno
         {!tag && tagIndex.length > 0 && (
           <div className={styles.index} data-testid="annview-tag-index">
             {tagIndex.map(([x, n]) => (
-              <button key={x} type="button" className={styles.tag} onClick={() => setTag(x)} data-testid="annview-index-tag">
-                #{x}
-                <span className={styles.tagCount}>{n}</span>
-              </button>
+              <Menu key={x} openOnContext>
+                <MenuTrigger disableButtonEnhancement>
+                  <button type="button" className={styles.tag} onClick={() => setTag(x)} data-testid="annview-index-tag" data-tag={x}>
+                    #{x}
+                    <span className={styles.tagCount}>{n}</span>
+                  </button>
+                </MenuTrigger>
+                <MenuPopover>
+                  <MenuList>
+                    <MenuItem icon={<Delete20Regular />} onClick={() => onRemoveTag(x)} data-testid="annview-tag-remove">
+                      {t('tag.removeAll')}
+                    </MenuItem>
+                  </MenuList>
+                </MenuPopover>
+              </Menu>
             ))}
           </div>
         )}

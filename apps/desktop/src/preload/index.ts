@@ -127,6 +127,11 @@ const api: AulveApi = {
       return () => ipcRenderer.removeListener(IPC.piecesChangedEvent, handler);
     },
   },
+  deletion: {
+    plan: (target) => ipcRenderer.invoke(IPC.deletionPlan, target),
+    run: (target, options) => ipcRenderer.invoke(IPC.deletionRun, target, options),
+    undo: (op) => ipcRenderer.invoke(IPC.deletionUndo, op),
+  },
   interpretations: {
     get: (briefId) => ipcRenderer.invoke(IPC.interpretationsGet, briefId),
     respond: (briefId, feedback) => ipcRenderer.invoke(IPC.interpretationsRespond, briefId, feedback),

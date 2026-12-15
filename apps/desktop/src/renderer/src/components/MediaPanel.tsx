@@ -1,5 +1,6 @@
 import {
   Badge,
+  Button,
   Caption1,
   Menu,
   MenuDivider,
@@ -8,12 +9,13 @@ import {
   MenuPopover,
   MenuTrigger,
   SplitButton,
+  Tooltip,
   makeStyles,
   mergeClasses,
   tokens,
   type MenuButtonProps,
 } from '@fluentui/react-components';
-import { ArrowImport20Regular, Link20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular, SplitVertical20Regular } from '@fluentui/react-icons';
+import { ArrowImport20Regular, Delete16Regular, Delete20Regular, Link20Regular, MusicNote220Regular, Video20Regular, VideoClip24Regular, SplitVertical20Regular } from '@fluentui/react-icons';
 import { type DragEvent, useState } from 'react';
 import type { ImportMode, MediaItem } from '../../../shared/api';
 import { useI18n } from '../i18n';
@@ -47,6 +49,15 @@ const useStyles = makeStyles({
   iconActive: { color: tokens.colorBrandForeground1 },
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: tokens.fontSizeBase300 },
   meta: { color: tokens.colorNeutralForeground3, fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase100 },
+  /** A row with its remove button, shown on hover or focus (always for missing media). */
+  row: {
+    position: 'relative',
+    ':hover .aulve-row-action': { opacity: 1 },
+    ':focus-within .aulve-row-action': { opacity: 1 },
+  },
+  withAction: { paddingRight: '32px' },
+  action: { position: 'absolute', top: '6px', right: '4px', opacity: 0, transitionProperty: 'opacity', transitionDuration: tokens.durationFast },
+  actionShown: { opacity: 1 },
 });
 
 export interface MediaPanelProps {
@@ -59,9 +70,11 @@ export interface MediaPanelProps {
   onDropFiles: (paths: string[]) => void;
   /** Compare the active media (the original) with this one (the replica); offered on right click. */
   onCompare?: (replicaId: string) => void;
+  /** Remove a media from the project (asks first). */
+  onRemove?: (id: string) => void;
 }
 
-export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, onDropFiles, onCompare }: MediaPanelProps) {
+export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, onDropFiles, onCompare, onRemove }: MediaPanelProps) {
   const active = items.find((m) => m.ref.id === activeId);
   const canCompare = (m: MediaItem) => onCompare && active && m.ref.id !== active.ref.id && active.summary?.hasVideo && m.summary?.hasVideo;
   const styles = useStyles();
@@ -122,11 +135,12 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, o
           </div>
         )}
         {items.map((m) => (
-          <Menu key={m.ref.id} openOnContext>
+          <div key={m.ref.id} className={styles.row}>
+          <Menu openOnContext>
             <MenuTrigger disableButtonEnhancement>
           <button
             type="button"
-            className={mergeClasses(styles.item, m.ref.id === activeId && styles.selected)}
+            className={mergeClasses(styles.item, m.ref.id === activeId && styles.selected, onRemove && styles.withAction)}
             onClick={() => onSelect(m.ref.id)}
             title={m.absPath}
             aria-current={m.ref.id === activeId ? 'true' : undefined}
@@ -150,22 +164,39 @@ export function MediaPanel({ items, activeId, onSelect, onImport, onImportUrl, o
             </span>
           </button>
             </MenuTrigger>
-            {canCompare(m) ? (
-              <MenuPopover>
-                <MenuList>
+            <MenuPopover>
+              <MenuList>
+                {canCompare(m) ? (
                   <MenuItem icon={<SplitVertical20Regular />} onClick={() => onCompare!(m.ref.id)} data-testid={`media-compare-${m.ref.id}`}>
                     {t('media.compareWith', { original: active!.ref.id, replica: m.ref.id })}
                   </MenuItem>
-                </MenuList>
-              </MenuPopover>
-            ) : (
-              <MenuPopover>
-                <MenuList>
+                ) : (
                   <MenuItem disabled>{t(active && active.ref.id === m.ref.id ? 'media.compareHintActive' : 'media.compareHint')}</MenuItem>
-                </MenuList>
-              </MenuPopover>
-            )}
+                )}
+                {onRemove && (
+                  <>
+                    <MenuDivider />
+                    <MenuItem icon={<Delete20Regular />} onClick={() => onRemove(m.ref.id)} data-testid={`media-remove-menu-${m.ref.id}`}>
+                      {t('del.menu.media')}
+                    </MenuItem>
+                  </>
+                )}
+              </MenuList>
+            </MenuPopover>
           </Menu>
+          {onRemove && (
+            <Tooltip content={t('del.menu.media')} relationship="label">
+              <Button
+                size="small"
+                appearance="subtle"
+                icon={<Delete16Regular />}
+                className={mergeClasses('aulve-row-action', styles.action, m.status === 'missing' && styles.actionShown)}
+                onClick={() => onRemove(m.ref.id)}
+                data-testid={`media-remove-${m.ref.id}`}
+              />
+            </Tooltip>
+          )}
+          </div>
         ))}
       </div>
     </>

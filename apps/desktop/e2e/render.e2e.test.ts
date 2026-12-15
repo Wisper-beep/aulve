@@ -8,7 +8,7 @@
  * file, and the file can be added to the media with the analyses its checks made.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -298,5 +298,35 @@ describe.skipIf(!canRunE2e)('render e2e (needs uv and a build)', () => {
     const sync = await session.api((a) => a.analysis.start({ media: 'm2', kind: 'sync' }));
     expect(sync.ok && sync.value.cached).toBe(true);
     await page.keyboard.press('Escape');
+  });
+
+  it('deletes the render from its panel with its record, its checks and the media made from it; undo brings them back', async () => {
+    const exists = (path: string) =>
+      stat(path).then(
+        () => true,
+        () => false,
+      );
+    const mediaIds = async () => (JSON.parse(await readFile(join(session.projectDir, 'aulve.json'), 'utf8')) as { media: Array<{ id: string }> }).media.map((m) => m.id);
+    const rel = (await page.getByTestId('render-done').getAttribute('data-file'))!;
+    expect(rel).toMatch(/^renders\/marks-.+\.mp4$/);
+    const name = rel.split('/')[1]!;
+    const files = [join(session.projectDir, 'renders', name), join(session.projectDir, 'renders', `${name}.render.json`), join(session.projectDir, 'renders', '.checks', name), join(session.projectDir, 'analysis', 'm2')];
+    expect(await Promise.all(files.map(exists))).toEqual([true, true, true, true]);
+
+    await page.getByTestId('render-result').click();
+    await page.getByTestId('render-delete').click();
+    const dialog = page.getByTestId('delete-dialog');
+    await dialog.waitFor();
+    expect(await dialog.getAttribute('data-kind')).toBe('render');
+    await page.getByTestId('delete-confirm').click();
+    await dialog.waitFor({ state: 'detached' });
+    await waitFor('the done mark gone', () => page.getByTestId('render-done').count(), (n) => n === 0);
+    expect(await Promise.all(files.map(exists))).toEqual([false, false, false, false]);
+    expect(await mediaIds()).toEqual(['m1']);
+    expect(await page.getByTestId('tab-m2').count()).toBe(0);
+
+    await page.getByTestId('notice-action').click(); // undo
+    await waitFor('back in the media', mediaIds, (ids) => ids.join() === 'm1,m2');
+    expect(await Promise.all(files.map(exists))).toEqual([true, true, true, true]);
   });
 });

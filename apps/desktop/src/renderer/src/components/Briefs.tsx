@@ -1,8 +1,8 @@
 /**
  * Briefs: the list in the side panel and the read view in the inspector.
  */
-import { Badge, type BadgeProps, Button, Caption1, Subtitle2, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, DocumentBulletList24Regular, Edit16Regular, Open16Regular, Warning16Regular } from '@fluentui/react-icons';
+import { Badge, type BadgeProps, Button, Caption1, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Subtitle2, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Add16Regular, ArrowUndo16Regular, Bot20Regular, CheckmarkCircle16Regular, Copy16Regular, Delete16Regular, Delete20Regular, DocumentBulletList24Regular, Edit16Regular, Open16Regular, Warning16Regular } from '@fluentui/react-icons';
 import type { BriefStatus } from '@aulve/core';
 import type { ReactNode } from 'react';
 import type { Annotation, Brief, BriefListing } from '../../../shared/api';
@@ -83,12 +83,15 @@ export function BriefsPanel({
   canCompose,
   onSelect,
   onNew,
+  onDelete,
 }: {
   listing: BriefListing;
   activeId: string | null;
   canCompose: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
+  /** Delete a brief (asks first); offered on right click. */
+  onDelete: (id: string) => void;
 }) {
   const styles = useStyles();
   const shell = useShellStyles();
@@ -120,7 +123,9 @@ export function BriefsPanel({
       )}
       <div className={styles.list}>
         {[...listing.briefs].reverse().map((b) => (
-          <button key={b.id} type="button" className={mergeClasses(styles.item, b.id === activeId && styles.itemActive)} onClick={() => onSelect(b.id)} data-testid={`brief-item-${b.id}`}>
+          <Menu key={b.id} openOnContext>
+            <MenuTrigger disableButtonEnhancement>
+          <button type="button" className={mergeClasses(styles.item, b.id === activeId && styles.itemActive)} onClick={() => onSelect(b.id)} data-testid={`brief-item-${b.id}`}>
             <span className={styles.itemTop}>
               <Caption1 className={styles.mono}>{b.id}</Caption1>
               <StatusBadge status={b.status} />
@@ -128,6 +133,15 @@ export function BriefsPanel({
             </span>
             <Text className={styles.title}>{b.title}</Text>
           </button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem icon={<Delete20Regular />} onClick={() => onDelete(b.id)} data-testid={`brief-delete-menu-${b.id}`}>
+                  {t('del.menu.brief')}
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
         ))}
       </div>
     </div>
@@ -143,6 +157,7 @@ export function BriefView({
   onReopen,
   onOpenAnnotation,
   onOpenTab,
+  onDelete,
   children,
 }: {
   brief: Brief;
@@ -156,6 +171,8 @@ export function BriefView({
   onOpenAnnotation: (a: Annotation) => void;
   /** Open the brief in a tab of the main area (absent when it is shown there). */
   onOpenTab?: () => void;
+  /** Delete the brief (asks first). */
+  onDelete?: () => void;
   /** The agent's interpretation, shown under the actions. */
   children?: ReactNode;
 }) {
@@ -197,6 +214,11 @@ export function BriefView({
         <Tooltip content={t('brief.edit')} relationship="label">
           <Button size="small" appearance="subtle" icon={<Edit16Regular />} onClick={onEdit} data-testid="brief-edit" />
         </Tooltip>
+        {onDelete && (
+          <Tooltip content={t('del.menu.brief')} relationship="label">
+            <Button size="small" appearance="subtle" icon={<Delete16Regular />} onClick={onDelete} data-testid="brief-delete" />
+          </Tooltip>
+        )}
       </div>
       <Text className={styles.viewTitle}>{brief.title}</Text>
       <div className={styles.actions}>

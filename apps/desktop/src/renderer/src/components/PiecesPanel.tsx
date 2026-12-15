@@ -2,8 +2,8 @@
  * Pieces in the side panel (docs/01-DESIGN.md section 9.2): the project's template folders, and a
  * menu to make a new one from a built-in template.
  */
-import { Button, Caption1, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Text, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, MoviesAndTv24Regular, Warning16Regular } from '@fluentui/react-icons';
+import { Button, Caption1, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Text, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Add16Regular, Delete16Regular, Delete20Regular, MoviesAndTv24Regular, Warning16Regular } from '@fluentui/react-icons';
 import { localize, parseFps } from '@aulve/core';
 import type { PieceView, TemplateInfo } from '../../../shared/api';
 import { useI18n } from '../i18n';
@@ -36,6 +36,10 @@ const useStyles = makeStyles({
   bad: { display: 'inline-flex', alignItems: 'center', gap: '2px', color: tokens.colorPaletteRedForeground1 },
   warn: { display: 'inline-flex', alignItems: 'center', gap: '2px', color: tokens.colorPaletteYellowForeground1 },
   templateDesc: { color: tokens.colorNeutralForeground3, display: 'block', maxWidth: '280px', whiteSpace: 'normal' },
+  /** A row with its delete button, shown on hover or focus. */
+  row: { position: 'relative', ':hover .aulve-row-action': { opacity: 1 }, ':focus-within .aulve-row-action': { opacity: 1 } },
+  withAction: { paddingRight: '32px', width: '100%' },
+  action: { position: 'absolute', top: '6px', right: '4px', opacity: 0, transitionProperty: 'opacity', transitionDuration: tokens.durationFast },
 });
 
 export function formatText(format: PieceView['format']): string {
@@ -45,7 +49,22 @@ export function formatText(format: PieceView['format']): string {
   return `${format.width}×${format.height} · ${d === 1 ? n : (n / d).toFixed(2)} fps · ${seconds.toFixed(1)} s`;
 }
 
-export function PiecesPanel({ pieces, templates, activeId, onOpen, onCreate }: { pieces: PieceView[]; templates: TemplateInfo[]; activeId: string | null; onOpen: (id: string) => void; onCreate: (template: string) => void }) {
+export function PiecesPanel({
+  pieces,
+  templates,
+  activeId,
+  onOpen,
+  onCreate,
+  onDelete,
+}: {
+  pieces: PieceView[];
+  templates: TemplateInfo[];
+  activeId: string | null;
+  onOpen: (id: string) => void;
+  onCreate: (template: string) => void;
+  /** Delete a piece (asks first). */
+  onDelete: (id: string) => void;
+}) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t, language } = useI18n();
@@ -86,7 +105,10 @@ export function PiecesPanel({ pieces, templates, activeId, onOpen, onCreate }: {
       )}
       <div className={styles.list}>
         {pieces.map((p) => (
-          <button key={p.id} type="button" className={mergeClasses(styles.item, p.id === activeId && styles.itemActive)} onClick={() => onOpen(p.id)} title={p.error?.message ?? p.path} data-testid={`piece-item-${p.id}`}>
+          <div key={p.id} className={styles.row}>
+          <Menu openOnContext>
+            <MenuTrigger disableButtonEnhancement>
+          <button type="button" className={mergeClasses(styles.item, p.id === activeId && styles.itemActive, styles.withAction)} onClick={() => onOpen(p.id)} title={p.error?.message ?? p.path} data-testid={`piece-item-${p.id}`}>
             <span className={styles.top}>
               <Text className={styles.name}>{localize(p.name, language) || p.id}</Text>
               {p.error ? (
@@ -106,6 +128,19 @@ export function PiecesPanel({ pieces, templates, activeId, onOpen, onCreate }: {
               {p.format ? ` · ${formatText(p.format)}` : ''}
             </Caption1>
           </button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem icon={<Delete20Regular />} onClick={() => onDelete(p.id)} data-testid={`piece-delete-menu-${p.id}`}>
+                  {t('del.menu.piece')}
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+          <Tooltip content={t('del.menu.piece')} relationship="label">
+            <Button size="small" appearance="subtle" icon={<Delete16Regular />} className={mergeClasses('aulve-row-action', styles.action)} onClick={() => onDelete(p.id)} data-testid={`piece-delete-${p.id}`} />
+          </Tooltip>
+          </div>
         ))}
       </div>
     </div>

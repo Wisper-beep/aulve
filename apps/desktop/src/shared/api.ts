@@ -8,6 +8,7 @@ import type {
   AulveErrorInfo,
   Brief,
   BriefPatch,
+  BriefStatus,
   Interpretation,
   LocalizedText,
   MediaRef,
@@ -26,6 +27,67 @@ import type {
 } from '@aulve/core';
 
 export type { Annotation, AnnotationPatch, Brief, BriefPatch, Interpretation, NewAnnotation, NewBrief, NewFeedback };
+
+/**
+ * Something to delete. `path` (project-relative, from the file tree) resolves to media, a brief, a
+ * piece or a render when it is one of those, else it is a plain file or folder.
+ */
+export type DeleteTarget =
+  | { kind: 'media'; id: string }
+  | { kind: 'brief'; id: string }
+  | { kind: 'piece'; id: string }
+  /** A finished render: its video, .render.json and checks (project-relative, renders/<file>). */
+  | { kind: 'render'; file: string }
+  | { kind: 'path'; path: string };
+
+/** What a deletion takes with it and what stays, for the person to confirm. */
+export interface DeletePlan {
+  /** Resolved: a path that is media, a brief, a piece or a render says so. */
+  target: DeleteTarget;
+  /** The media's label, the brief's title, the piece's id, a file name. */
+  name: string;
+  /**
+   * It cannot be deleted here: `protected` (aulve.json, Aulve's folders, files the panels manage),
+   * `rendering` (a render of the piece is queued or running), `media-inside` (a folder holding
+   * media of the project: remove those first).
+   */
+  blocked?: { code: 'protected' | 'rendering' | 'media-inside'; media?: string[] };
+  /** Media (or the media a render was added as): its annotations, which go with it. */
+  annotations?: number;
+  /** Media: links to it from annotations of other media, which go too. */
+  links?: number;
+  /** Media: briefs that use it (kept as they are). */
+  briefs?: string[];
+  /** Media: pieces whose sounds use it (the sounds stay and show as missing). */
+  pieces?: string[];
+  /**
+   * Media: its file. `inside` the project folder it can go to the recycle bin too (`byDefault`:
+   * checked at first); a file outside is never touched.
+   */
+  file?: { path: string; inside: boolean; byDefault: boolean };
+  /** Brief: its status (a sent one may be in an agent's hands) and whether an interpretation goes with it. */
+  status?: BriefStatus;
+  interpretation?: boolean;
+  /** Piece: its finished renders (kept). */
+  renders?: number;
+  /** Render: the media it was added as (removed with it). */
+  media?: string;
+  /** A folder: the files in it. */
+  files?: number;
+}
+
+export interface DeleteOptions {
+  /** Media: also send its file (inside the project) to the recycle bin. */
+  deleteFile?: boolean;
+}
+
+export interface DeleteDone {
+  /** The deletion, for `undo`. */
+  op: string;
+  target: DeleteTarget;
+  /** Media removed (or, after an undo, back). */
+  media: string[];
+}
 
 /** The current interpretation, and why the agent's latest direct write to the file was not taken, if it was not. */
 export interface InterpretationView {
@@ -600,6 +662,16 @@ export interface AulveApi {
     render(id: string, options: RenderOptionsInput): Promise<Result<AnalysisTask>>;
     onChanged(listener: (change: PieceChange) => void): () => void;
   };
+  /**
+   * Deleting media, briefs, pieces, renders and project files. Plan first (what goes with it, what
+   * stays, what blocks it), then run; the last deletion can be undone. Files go to .aulve/trash,
+   * then to the system recycle bin; nothing is erased outright.
+   */
+  deletion: {
+    plan(target: DeleteTarget): Promise<Result<DeletePlan>>;
+    run(target: DeleteTarget, options?: DeleteOptions): Promise<Result<DeleteDone>>;
+    undo(op: string): Promise<Result<DeleteDone>>;
+  };
   interpretations: {
     /** The agent's interpretation of a brief; `null` until it writes one. */
     get(briefId: string): Promise<Result<InterpretationView>>;
@@ -672,6 +744,9 @@ export const IPC = {
   piecesSetParams: 'pieces:set-params',
   piecesRender: 'pieces:render',
   piecesChangedEvent: 'pieces:changed-event',
+  deletionPlan: 'deletion:plan',
+  deletionRun: 'deletion:run',
+  deletionUndo: 'deletion:undo',
   uiReport: 'ui:report',
   mcpState: 'mcp:state',
   mcpStateEvent: 'mcp:state-event',

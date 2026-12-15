@@ -42,6 +42,7 @@ import {
 import type { OpenProject } from '../../shared/api.js';
 import { type Scope, currentFileOf, pinAnalysis } from '../analysis/catalog.js';
 import { type MarkerLookup, type TimelineLookup, listAnnotations } from './annotation-store.js';
+import { readIdMark } from './ids.js';
 import { toJsonText, writeTextAtomic } from './project-store.js';
 import { describeIssues, invalid, parseJsonText, readFileOrNull, withProjectLock } from './store-utils.js';
 
@@ -192,7 +193,7 @@ export function createBrief(project: OpenProject, input: unknown, options: Brief
     await checkAnnotationIds(project, [...n.annotations, ...n.keep]);
     const sources = await resolveSources(project, n.sources, options.timeline, options.markers);
     const analysis = await pinAnalysis(project, n.analysis, scopeOf(sources));
-    let highest = 0;
+    let highest = await readIdMark(project.dir, 'brief');
     for (const name of await briefFileNames(project.dir)) highest = Math.max(highest, briefNumber(name.slice(0, -BRIEF_SUFFIX.length)) ?? 0);
     const brief = BriefSchema.parse({
       schema: BRIEF_SCHEMA_ID,

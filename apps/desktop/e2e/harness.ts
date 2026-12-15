@@ -18,6 +18,8 @@ const appDir = resolve(__dirname, '..');
 const mainJs = join(appDir, 'out', 'main', 'index.js');
 const engineDir = resolve(appDir, '..', '..', 'engine');
 export const outDir = resolve(process.env.AULVE_E2E_OUT ?? join(appDir, '..', '..', 'e2e-output'));
+/** Where deleted things go in a test run instead of the person's recycle bin. */
+export const trashDir = join(outDir, 'recycle-bin');
 const uv = locateUv([process.env.AULVE_UV ?? '']);
 /** For scripts that run engine tools (the screenshot script converts its pictures with them). */
 export const engine = { uv, dir: engineDir };
@@ -79,7 +81,7 @@ export async function startSession(projectName: string, clipNames: string[], ana
     args: [...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []), mainJs, project.dir],
     // A free MCP port per run, so suites never collide with each other or with a running Aulve.
     // AULVE_ENGINE_DEBUG registers the engine's debug.wait task (a slow, resumable test analysis).
-    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata'), AULVE_MCP_PORT: '0', AULVE_ENGINE_DEBUG: '1' },
+    env: { ...process.env, AULVE_USER_DATA: process.env.AULVE_E2E_USER_DATA ?? join(tmpdir(), 'aulve-e2e-userdata'), AULVE_MCP_PORT: '0', AULVE_ENGINE_DEBUG: '1', AULVE_TRASH_DIR: trashDir },
   });
   app.process().stderr?.on('data', (d: Buffer) => log(`app: ${d.toString().trim()}`));
   const page = await app.firstWindow();

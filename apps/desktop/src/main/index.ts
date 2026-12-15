@@ -1,12 +1,13 @@
 import { statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { BrowserWindow, app, powerSaveBlocker, shell } from 'electron';
 import { AnalysisTasks } from './analysis/tasks.js';
 import { Diagnostics } from './diagnostics/index.js';
 import { EngineManager } from './engine/manager.js';
-import { type AppContext, EMPTY_UI, createAndRemember, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
+import { type AppContext, EMPTY_UI, createAndRemember, emptyTrashOf, mcpBackend, openAndRemember, registerIpc } from './ipc.js';
+import type { SendToBin } from './project/trash.js';
 import { IPC } from '../shared/api.js';
 import { McpManager } from './mcp/manager.js';
 import { handleMediaProtocol, registerAppSchemes } from './media-protocol.js';
@@ -116,7 +117,7 @@ async function main(): Promise<void> {
       }
     },
   });
-  const ctx: AppContext = { settings, engine, tasks, renders, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
+  const ctx: AppContext = { settings, engine, tasks, renders, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null, sendToBin: recycleBin() };
   // The run log and the activity history (docs/01-DESIGN.md section 8.5); not in the smoke run.
   const diag = smokeMode
     ? null
@@ -224,7 +225,9 @@ async function main(): Promise<void> {
     ctx.watcher?.close();
     renders.cancelOthers(null);
     diag?.app('quit');
-    void Promise.allSettled([engine.stop(), ctx.mcp?.stop()])
+    // Deletions left undoable go on to the recycle bin (a few seconds at most; the rest next time).
+    const binned = ctx.currentProject ? Promise.race([emptyTrashOf(ctx, ctx.currentProject.dir), new Promise((r) => setTimeout(r, 5000))]) : Promise.resolve();
+    void Promise.allSettled([engine.stop(), ctx.mcp?.stop(), binned])
       .then(() => diag?.flush())
       .finally(() => app.quit());
   });
@@ -232,6 +235,26 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+}
+
+/**
+ * The system recycle bin. End-to-end tests set AULVE_TRASH_DIR to a folder instead, so a test run
+ * leaves nothing in the person's recycle bin.
+ */
+function recycleBin(): SendToBin {
+  const dir = process.env.AULVE_TRASH_DIR;
+  if (!dir) return (path) => shell.trashItem(path);
+  return async (path) => {
+    await mkdir(dir, { recursive: true });
+    const to = join(dir, `${Date.now()}-${basename(path)}`);
+    try {
+      await rename(path, to);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+      await cp(path, to, { recursive: true });
+      await rm(path, { recursive: true, force: true });
+    }
+  };
 }
 
 /** A render window shows template pages only: no navigation away, no new windows. */

@@ -19,7 +19,9 @@ import {
   isAulveError,
 } from '@aulve/core';
 import type { ImportMode, ImportReport, MediaItem, MediaSummary, OpenProject } from '../../shared/api.js';
+import { readIdMark } from './ids.js';
 import { writeManifest } from './project-store.js';
+import { withProjectLock } from './store-utils.js';
 
 export type EngineRequest = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>;
 
@@ -41,13 +43,41 @@ export function absoluteMediaPath(projectDir: string, ref: MediaRef): string {
   return isAbsolute(ref.path) ? ref.path : resolve(projectDir, ...ref.path.split('/'));
 }
 
-export function nextMediaId(refs: readonly MediaRef[]): string {
-  let max = 0;
-  for (const r of refs) {
-    const m = /^m(\d+)$/.exec(r.id);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
+/** `m7` -> 7; `null` for ids Aulve did not give. */
+export function mediaNumber(id: string): number | null {
+  const m = /^m(\d+)$/.exec(id);
+  return m ? Number(m[1]) : null;
+}
+
+/** One past the highest of `refs` and `floor` (the highest number the project ever gave, ids.ts). */
+export function nextMediaId(refs: readonly MediaRef[], floor = 0): string {
+  let max = floor;
+  for (const r of refs) max = Math.max(max, mediaNumber(r.id) ?? 0);
   return `m${max + 1}`;
+}
+
+/** Ids being imported right now, per project (two imports at once get different ones). */
+const importing = new Map<string, Set<string>>();
+
+/**
+ * A new media id: never one a removed media had (deletion.ts keeps those in ids.ts), nor one
+ * another import holds. Held until `releaseMediaIds`; one whose import fails is given again.
+ */
+async function reserveMediaId(project: OpenProject, pending: readonly MediaRef[]): Promise<string> {
+  return withProjectLock(project.dir, async () => {
+    const held = importing.get(project.dir) ?? new Set<string>();
+    const busy = [...held].map((id) => ({ id, path: '' }));
+    const id = nextMediaId([...project.manifest.media, ...pending, ...busy], await readIdMark(project.dir, 'media'));
+    held.add(id);
+    importing.set(project.dir, held);
+    return id;
+  });
+}
+
+function releaseMediaIds(project: OpenProject, ids: readonly string[]): void {
+  const held = importing.get(project.dir);
+  for (const id of ids) held?.delete(id);
+  if (held?.size === 0) importing.delete(project.dir);
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -168,43 +198,55 @@ export async function importMedia(
 ): Promise<ImportReport> {
   const report: ImportReport = { added: [], duplicates: [], failed: [] };
   const refs = [...project.manifest.media];
-
-  for (const original of files) {
-    let target = resolve(original);
-    let copied = false;
-    try {
-      if (!(await exists(target))) throw new AulveError('E_MEDIA_NOT_FOUND', `File not found: ${target}`);
-      if (mode === 'copy' && storedPath(project.dir, target) === target) {
-        target = await copyIntoProject(project.dir, target);
-        copied = true;
-      }
-      const id = nextMediaId(refs);
-      const result = await engine<AnalyzeResult>('media.analyze_basic', { path: target, outDir: analysisDir(project.dir, id) }, 10 * 60_000);
-      const existing = refs.find((r) => r.fingerprint === result.fingerprint);
-      if (existing) {
-        report.duplicates.push({ file: original, existingId: existing.id });
+  const reserved: string[] = [];
+  try {
+    for (const original of files) {
+      let target = resolve(original);
+      let copied = false;
+      let id: string | undefined;
+      try {
+        if (!(await exists(target))) throw new AulveError('E_MEDIA_NOT_FOUND', `File not found: ${target}`);
+        if (mode === 'copy' && storedPath(project.dir, target) === target) {
+          target = await copyIntoProject(project.dir, target);
+          copied = true;
+        }
+        id = await reserveMediaId(project, refs);
+        reserved.push(id);
+        const result = await engine<AnalyzeResult>('media.analyze_basic', { path: target, outDir: analysisDir(project.dir, id) }, 10 * 60_000);
+        const existing = refs.find((r) => r.fingerprint === result.fingerprint);
+        if (existing) {
+          report.duplicates.push({ file: original, existingId: existing.id });
+          if (copied) await rm(target, { force: true });
+          await rm(analysisDir(project.dir, id), { recursive: true, force: true });
+          releaseMediaIds(project, [id]); // free for the next file
+          continue;
+        }
+        const ref: MediaRef = { id, path: storedPath(project.dir, target), fingerprint: result.fingerprint, label: basename(original) };
+        refs.push(ref);
+        await adoptRenderChecks(project.dir, target, id);
+        report.added.push(await describe(project.dir, ref));
+      } catch (e) {
+        if (id) releaseMediaIds(project, [id]);
         if (copied) await rm(target, { force: true });
-        await rm(analysisDir(project.dir, id), { recursive: true, force: true });
-        continue;
+        report.failed.push({
+          file: original,
+          error: isAulveError(e) ? e.toJSON() : { code: 'E_IMPORT_FAILED', message: e instanceof Error ? e.message : String(e) },
+        });
       }
-      const ref: MediaRef = { id, path: storedPath(project.dir, target), fingerprint: result.fingerprint, label: basename(original) };
-      refs.push(ref);
-      await adoptRenderChecks(project.dir, target, id);
-      report.added.push(await describe(project.dir, ref));
-    } catch (e) {
-      if (copied) await rm(target, { force: true });
-      report.failed.push({
-        file: original,
-        error: isAulveError(e) ? e.toJSON() : { code: 'E_IMPORT_FAILED', message: e instanceof Error ? e.message : String(e) },
+    }
+
+    if (report.added.length > 0) {
+      const added = refs.filter((r) => report.added.some((a) => a.ref.id === r.id));
+      await withProjectLock(project.dir, async () => {
+        // Onto the list as it is now (media may have been removed meanwhile); on disk first, so the
+        // list in memory never shows media the manifest does not have.
+        const next = { ...project.manifest, media: [...project.manifest.media.filter((r) => !added.some((a) => a.id === r.id)), ...added] };
+        await writeManifest(project.dir, next);
+        project.manifest = next;
       });
     }
-  }
-
-  if (report.added.length > 0) {
-    // On disk first: the list in memory never shows media the manifest does not have.
-    const next = { ...project.manifest, media: refs };
-    await writeManifest(project.dir, next);
-    project.manifest = next;
+  } finally {
+    releaseMediaIds(project, reserved);
   }
   return report;
 }

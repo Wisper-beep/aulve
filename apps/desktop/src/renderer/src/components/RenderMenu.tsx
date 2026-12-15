@@ -6,7 +6,7 @@
  * (section 9.4). The render itself is a task in the status bar's task list, like an analysis.
  */
 import { Button, Caption1, Divider, Dropdown, Field, Option, Popover, PopoverSurface, PopoverTrigger, Radio, RadioGroup, Spinner, Switch, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
-import { Add16Regular, CheckmarkCircle16Filled, Dismiss16Regular, FolderOpen16Regular, Open16Regular, VideoClip16Regular, Warning16Filled } from '@fluentui/react-icons';
+import { Add16Regular, CheckmarkCircle16Filled, Delete16Regular, Dismiss16Regular, FolderOpen16Regular, Open16Regular, VideoClip16Regular, Warning16Filled } from '@fluentui/react-icons';
 import {
   ALPHA_CODECS,
   type AulveErrorInfo,
@@ -75,11 +75,13 @@ export interface RenderMenuProps {
   onError: (error: AulveErrorInfo) => void;
   /** The project's media: whether the render is in it already. */
   media: MediaItem[];
+  /** Delete a render (asks first); resolves to something when it was deleted. */
+  onDelete?: (file: string) => Promise<unknown>;
   /** Add a finished render (absolute path) to the media. */
   onAddMedia: (file: string) => Promise<void>;
 }
 
-export function RenderMenu({ piece, projectDir, selection, beforeRender, onError, media, onAddMedia }: RenderMenuProps) {
+export function RenderMenu({ piece, projectDir, selection, beforeRender, onError, media, onAddMedia, onDelete }: RenderMenuProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -195,6 +197,25 @@ export function RenderMenu({ piece, projectDir, selection, beforeRender, onError
               </div>
               <Divider />
               <CheckList checks={checks} alpha={result?.summary.alpha === true} />
+              {onDelete && last && (
+                <>
+                  <Divider />
+                  <div className={styles.actions}>
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<Delete16Regular />}
+                      onClick={() => {
+                        setResultOpen(false);
+                        void onDelete(file).then((done) => done && setDismissed(last.taskId));
+                      }}
+                      data-testid="render-delete"
+                    >
+                      {t('del.menu.render')}
+                    </Button>
+                  </div>
+                </>
+              )}
             </PopoverSurface>
           </Popover>
         </span>

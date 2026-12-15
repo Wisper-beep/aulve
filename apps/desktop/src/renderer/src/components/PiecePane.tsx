@@ -77,9 +77,11 @@ export interface PiecePaneProps {
   media: MediaItem[];
   /** Add a finished render (absolute path) to the media. */
   onAddMedia: (file: string) => Promise<void>;
+  /** Delete a finished render (asks first). */
+  onDeleteRender?: (file: string) => Promise<unknown>;
 }
 
-export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame, projectDir, flush, onError, media, onAddMedia }: PiecePaneProps) {
+export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame, projectDir, flush, onError, media, onAddMedia, onDeleteRender }: PiecePaneProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -279,7 +281,7 @@ export function PiecePane({ piece, values, fileVersion, active, initialFrame, ti
               {drawMs !== null ? ` · ${t('piece.drawMs', { ms: String(drawMs) })}` : ''}
             </span>
             <span className={shell.spacer} />
-            <RenderMenu piece={piece} projectDir={projectDir} selection={selection} beforeRender={flush} onError={onError} media={media} onAddMedia={onAddMedia} />
+            <RenderMenu piece={piece} projectDir={projectDir} selection={selection} beforeRender={flush} onError={onError} media={media} onAddMedia={onAddMedia} onDelete={onDeleteRender} />
             <Tooltip content={t('piece.reload')} relationship="label">
               <Button size="small" appearance="subtle" icon={<ArrowClockwise16Regular />} onClick={() => setReloads((n) => n + 1)} data-testid="piece-reload" />
             </Tooltip>

@@ -49,6 +49,7 @@ import {
 } from '@fluentui/react-icons';
 import { type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ANNOTATIONS_DIR,
   type Annotation,
   type AnnotationPatch,
   type AulveErrorInfo,
@@ -67,6 +68,9 @@ import type {
   AnalysisTask,
   Brief,
   BriefListing,
+  DeleteDone,
+  DeletePlan,
+  DeleteTarget,
   EngineState,
   FetchReport,
   ImportMode,
@@ -112,11 +116,12 @@ import { folderName } from './components/common';
 import { Preview } from './components/Preview';
 import { ResizeHandle, useLayoutSizes } from './components/ResizeHandle';
 import { UrlImportDialog } from './components/UrlImport';
+import { DeleteDialog } from './components/DeleteDialog';
 import logoUrl from './assets/logo.png';
 import { type InterpMark, TimelineView, type TrackSpan } from './components/Timeline';
 import { AnalysisPanel, type LaneKind } from './components/AnalysisPanel';
 import { Welcome } from './components/Welcome';
-import { I18nContext, type MessageKey, type Translate, phaseKey, translator, useI18n } from './i18n';
+import { I18nContext, type MessageKey, type Translate, hasMessage, phaseKey, translator, useI18n } from './i18n';
 import { LocalEdits } from './local-edits';
 import { useShellStyles } from './styles';
 import { darkTheme, lightTheme } from './theme';
@@ -496,7 +501,8 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     (mediaId: string) => {
       const since = edits.reloadStarted();
       void api.annotations.list(mediaId).then((r) => {
-        if (!r.ok) return setNotice(errorNotice(t, r.error));
+        // A media just removed: the window moves on to another; nothing to report.
+        if (!r.ok) return r.error.code === 'E_UNKNOWN_MEDIA' ? undefined : setNotice(errorNotice(t, r.error));
         if (activeIdRef.current === mediaId) setAnnotations((prev) => edits.merge(prev, r.value, since));
       });
     },
@@ -572,26 +578,31 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     setTabs((ts) => (ts.includes(key) ? ts : [...ts, key]));
     setActiveTab(key);
   };
-  const closeTab = (key: string) => {
+  /** Close tabs (one, or all of what a deletion took). */
+  const closeTabs = (keys: readonly string[]) => {
+    const gone = new Set(keys);
+    if (gone.size === 0) return;
     // Closing either media of a split ends it; the other one stays.
-    if (key === splitWithRef.current || (splitWithRef.current && key === activeIdRef.current)) setSplitWith(null);
-    tabView.current.delete(key);
-    const i = tabs.indexOf(key);
-    const next = tabs.filter((x) => x !== key);
-    setTabs(next);
+    const split = splitWithRef.current;
+    if (split && (gone.has(split) || gone.has(activeIdRef.current ?? ''))) setSplitWith(null);
+    for (const key of gone) tabView.current.delete(key);
     let tab = activeTabRef.current;
-    if (key === tab) {
-      tab = next[Math.min(i, next.length - 1)] ?? null;
+    const i = tab ? tabs.indexOf(tab) : -1;
+    const next = tabs.filter((x) => !gone.has(x));
+    setTabs(next);
+    if (tab && gone.has(tab)) {
+      tab = next[Math.min(Math.max(i, 0), next.length - 1)] ?? null;
       setActiveTab(tab);
     }
     if (tab && isMediaKey(tab)) {
       if (tab !== activeIdRef.current) setActiveId(tab);
-    } else if (key === activeIdRef.current) {
+    } else if (activeIdRef.current && gone.has(activeIdRef.current)) {
       // A page stays in front; the media behind it is another open one (or none).
       keepTab.current = true;
       setActiveId(next.find(isMediaKey) ?? null);
     }
   };
+  const closeTab = (key: string) => closeTabs([key]);
   /** Open a second media beside the focused one (the one looked at before, else another), or close the split. */
   const toggleSplit = () => {
     if (splitWithRef.current) return setSplitWith(null);
@@ -736,6 +747,85 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     const removed = r.value;
     setNotice({ intent: 'success', title: t('ann.deleted', { id }), action: { label: t('ann.undo'), run: () => void restoreAnnotation(removed) } });
   };
+  // Deleting media, briefs, pieces, renders and files: planned in main, confirmed here, undoable.
+  const [deleting, setDeleting] = useState<{ plan: DeletePlan; busy: boolean } | null>(null);
+  /** Told how the open deletion ended: what was deleted, or null (cancelled, refused, failed). */
+  const deleteWaiter = useRef<((done: DeleteDone | null) => void) | null>(null);
+  const endDelete = (done: DeleteDone | null) => {
+    const tell = deleteWaiter.current;
+    deleteWaiter.current = null;
+    setDeleting(null);
+    tell?.(done);
+  };
+  const deleteError = (error: AulveErrorInfo): Notice => {
+    const key = `del.err.${error.code}`;
+    return hasMessage(key) ? { intent: 'error', title: t('error.title'), body: t(key, { message: error.message }), code: error.code } : errorNotice(t, error);
+  };
+  /** Ask to delete something: its plan in the dialog, or why it cannot go. Resolves when it is decided. */
+  const requestDelete = async (target: DeleteTarget): Promise<DeleteDone | null> => {
+    const r = await api.deletion.plan(target);
+    if (!r.ok) {
+      setNotice(deleteError(r.error));
+      return null;
+    }
+    const plan = r.value;
+    const b = plan.blocked;
+    const name = plan.name;
+    if (b?.code === 'rendering') setNotice({ intent: 'warning', title: t('del.blocked.rendering', { name }) });
+    else if (b?.code === 'media-inside') setNotice({ intent: 'warning', title: t('del.blocked.mediaInside', { name, list: (b.media ?? []).join(t('list.sep')) }) });
+    else if (b) {
+      const annotations = plan.target.kind === 'path' && plan.target.path.split('/')[0] === ANNOTATIONS_DIR;
+      setNotice({ intent: 'warning', title: t('del.blocked.protected', { name }), ...(annotations && { body: t('del.blocked.protectedAnnotations') }) });
+    }
+    if (b) return null;
+    deleteWaiter.current?.(null);
+    return new Promise((resolve) => {
+      deleteWaiter.current = resolve;
+      setDeleting({ plan, busy: false });
+    });
+  };
+  const undoDeletion = async (op: string, name: string) => {
+    const r = await api.deletion.undo(op);
+    if (!r.ok) return setNotice(deleteError(r.error));
+    setNotice({ intent: 'success', title: t('del.undone', { name }) });
+    const back = r.value;
+    if (back.media[0]) setActiveId(back.media[0]);
+    else if (back.target.kind === 'brief') setActiveBriefId(back.target.id);
+  };
+  const confirmDelete = async (deleteFile: boolean) => {
+    if (!deleting) return;
+    const { plan } = deleting;
+    setDeleting({ plan, busy: true });
+    const r = await api.deletion.run(plan.target, { deleteFile });
+    if (!r.ok) {
+      endDelete(null);
+      return setNotice(deleteError(r.error));
+    }
+    const done = r.value;
+    endDelete(done);
+    // Tabs of what went close: its media, their results, the brief or the piece.
+    const results = tabs.filter((k) => k.startsWith('result:') && done.media.some((m) => k.startsWith(`result:analysis/${m}/`)));
+    closeTabs([...done.media, ...results, ...(done.target.kind === 'brief' ? [`brief:${done.target.id}`] : []), ...(done.target.kind === 'piece' ? [`piece:${done.target.id}`] : [])]);
+    if (done.target.kind === 'brief' && activeBriefIdRef.current === done.target.id) setActiveBriefId(null);
+    const name = plan.name;
+    setNotice({ intent: 'success', title: done.target.kind === 'media' ? t('del.done.media', { name }) : t('del.done', { name }), action: { label: t('ann.undo'), run: () => void undoDeletion(done.op, name) } });
+  };
+  /** Take a tag off every annotation that has it (undo puts it back on those). */
+  const removeTagEverywhere = async (tag: string) => {
+    const changed: string[] = [];
+    for (const a of allAnnotations.filter((x) => x.tags.includes(tag))) {
+      const r = await api.annotations.update(a.id, { tags: a.tags.filter((x) => x !== tag) });
+      if (!r.ok) return setNotice(errorNotice(t, r.error));
+      changed.push(a.id);
+    }
+    if (changed.length === 0) return;
+    const putBack = async () => {
+      const r = await api.annotations.list();
+      if (!r.ok) return setNotice(errorNotice(t, r.error));
+      for (const a of r.value) if (changed.includes(a.id) && !a.tags.includes(tag)) await api.annotations.update(a.id, { tags: [...a.tags, tag] });
+    };
+    setNotice({ intent: 'success', title: t('tag.removed', { tag, n: String(changed.length) }), action: { label: t('ann.undo'), run: () => void putBack() } });
+  };
   // Briefs: compose from what is on screen, send (copy guidance), mark done or reopen.
   const openComposer = (editing?: Brief) => {
     const sources: SourceOption[] = [];
@@ -866,6 +956,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
       onReopen={() => void setBriefStatus(b.id, b.sent_at ? 'sent' : 'draft')}
       onOpenAnnotation={openAnnotation}
       onOpenTab={inTab ? undefined : () => openBriefTab(b.id)}
+      onDelete={() => void requestDelete({ kind: 'brief', id: b.id })}
     >
       {activeBrief?.id === b.id && (
         <InterpretationCard
@@ -1221,7 +1312,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
               {panel === 'media' ? (
                 <>
                   <div className={styles.mediaSection}>
-                    <MediaPanel items={media} activeId={activeId} onSelect={selectTab} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} />
+                    <MediaPanel items={media} activeId={activeId} onSelect={selectTab} onImport={(m) => void importInteractive(m)} onImportUrl={() => setUrlImportOpen(true)} onDropFiles={(p) => void importDropped(p)} onCompare={framesTask ? undefined : (other) => void startPictures('compare', { other })} onRemove={(id) => void requestDelete({ kind: 'media', id })} />
                     {engine.phase !== 'ready' && <Caption1 style={{ padding: '8px 12px' }}>{t('media.engineNeeded')}</Caption1>}
                   </div>
                   <FileTree
@@ -1233,6 +1324,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     onOpenMedia={selectTab}
                     onAddMedia={(path) => void importDropped([path])}
                     onOpenBrief={openBriefTab}
+                    onDelete={(target) => void requestDelete(target)}
                     onOpenFile={(path) => {
                       // An analysis result opens in a tab; anything else in its own program.
                       const info = catalog.find((r) => r.file === path);
@@ -1244,11 +1336,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                   />
                 </>
               ) : panel === 'annotations' ? (
-                <AnnotationsView annotations={allAnnotations} media={media} selectedId={selectedAnn} onOpen={openAnnotation} />
+                <AnnotationsView annotations={allAnnotations} media={media} selectedId={selectedAnn} onOpen={openAnnotation} onRemoveTag={(tag) => void removeTagEverywhere(tag)} />
               ) : panel === 'pieces' ? (
-                <PiecesPanel pieces={pieces.pieces} templates={pieces.templates} activeId={pagePieceId} onOpen={openPiece} onCreate={(tpl) => void createPiece(tpl)} />
+                <PiecesPanel pieces={pieces.pieces} templates={pieces.templates} activeId={pagePieceId} onOpen={openPiece} onCreate={(tpl) => void createPiece(tpl)} onDelete={(id) => void requestDelete({ kind: 'piece', id })} />
               ) : (
-                <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} />
+                <BriefsPanel listing={briefs} activeId={activeBriefId} canCompose={canCompose} onSelect={setActiveBriefId} onNew={() => openComposer()} onDelete={(id) => void requestDelete({ kind: 'brief', id })} />
               )}
               <ResizeHandle edge="right" value={sizes.panel} onChange={(v) => setSize('panel', v)} onReset={() => resetSize('panel')} label={t('layout.resizePanel')} />
             </div>
@@ -1295,6 +1387,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       onError={(error) => setNotice(errorNotice(t, error))}
                       media={media}
                       onAddMedia={addRenderToMedia}
+                      onDeleteRender={(file) => requestDelete({ kind: 'render', file })}
                     />
                   ) : pagePiece?.error ? (
                     <EmptyHint icon={<MoviesAndTv20Regular />} text={`${t('piece.cannotRun')} ${pagePiece.error.message}${pagePiece.error.hint ? ` ${pagePiece.error.hint}` : ''}`} />
@@ -1585,6 +1678,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
           />
         )}
         {project && <UrlImportDialog open={urlImportOpen} engineReady={engine.phase === 'ready'} onClose={() => setUrlImportOpen(false)} onDone={urlImported} />}
+        {deleting && <DeleteDialog key={JSON.stringify(deleting.plan.target)} plan={deleting.plan} busy={deleting.busy} onConfirm={(deleteFile) => void confirmDelete(deleteFile)} onCancel={() => endDelete(null)} />}
 
       </FluentProvider>
     </I18nContext.Provider>

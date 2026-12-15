@@ -4,12 +4,13 @@
  * click; a media file not yet in the project is added in place on a double click; a brief opens in
  * the briefs view; any other file opens with the system's app on a double click.
  */
-import { Caption1, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
+import { Caption1, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import {
   ArrowClockwise16Regular,
   Braces20Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
+  Delete20Regular,
   Document20Regular,
   DocumentText20Regular,
   Folder20Regular,
@@ -19,7 +20,7 @@ import {
   Video20Regular,
 } from '@fluentui/react-icons';
 import { type KeyboardEvent, type ReactElement, useCallback, useEffect, useMemo, useState } from 'react';
-import type { MediaItem, ProjectEntry } from '../../../shared/api';
+import type { DeleteTarget, MediaItem, ProjectEntry } from '../../../shared/api';
 import { useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 
@@ -84,6 +85,8 @@ export interface FileTreeProps {
   onAddMedia: (absPath: string) => void;
   onOpenBrief: (id: string) => void;
   onOpenFile: (path: string) => void;
+  /** Delete what a row is (right click, or the Delete key); the main process says what that means. */
+  onDelete?: (target: DeleteTarget) => void;
 }
 
 function iconFor(entry: ProjectEntry, expanded: boolean): ReactElement {
@@ -99,7 +102,7 @@ function iconFor(entry: ProjectEntry, expanded: boolean): ReactElement {
 
 const storageKey = (dir: string) => `aulve.tree.expanded:${dir}`;
 
-export function FileTree({ projectDir, projectName, media, activeMediaId, refreshKey, onOpenMedia, onAddMedia, onOpenBrief, onOpenFile }: FileTreeProps) {
+export function FileTree({ projectDir, projectName, media, activeMediaId, refreshKey, onOpenMedia, onAddMedia, onOpenBrief, onOpenFile, onDelete }: FileTreeProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -166,6 +169,23 @@ export function FileTree({ projectDir, projectName, media, activeMediaId, refres
     onOpenFile(entry.path);
   };
 
+  /** A row with "Delete…" on right click. */
+  const withDelete = (key: string, el: ReactElement, target: DeleteTarget, label: string) =>
+    onDelete ? (
+      <Menu key={key} openOnContext>
+        <MenuTrigger disableButtonEnhancement>{el}</MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem icon={<Delete20Regular />} onClick={() => onDelete(target)} data-testid="tree-delete">
+              {label}
+            </MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+    ) : (
+      el
+    );
+
   const rows: ReactElement[] = [];
   const walk = (dir: string, depth: number) => {
     for (const entry of children.get(dir) ?? []) {
@@ -182,6 +202,12 @@ export function FileTree({ projectDir, projectName, media, activeMediaId, refres
           onDoubleClick={() => activate(entry, 'open')}
           onKeyDown={(e: KeyboardEvent) => {
             if (e.key === 'Enter') activate(entry, 'open');
+            if (e.key === 'Delete' && onDelete) {
+              // The tree's, not the selected annotation's (the window's Delete key).
+              e.preventDefault();
+              e.stopPropagation();
+              onDelete({ kind: 'path', path: entry.path });
+            }
             if (entry.kind === 'dir' && ((e.key === 'ArrowRight' && !isOpen) || (e.key === 'ArrowLeft' && isOpen))) toggle(entry.path);
           }}
           aria-expanded={entry.kind === 'dir' ? isOpen : undefined}
@@ -195,11 +221,12 @@ export function FileTree({ projectDir, projectName, media, activeMediaId, refres
           {m && <span className={styles.tag}>{m.ref.id}</span>}
         </button>
       );
-      rows.push(looseMedia ? (
+      const shown = looseMedia ? (
         <Tooltip key={entry.path} content={t('files.addHint')} relationship="description">
           {row}
         </Tooltip>
-      ) : row);
+      ) : row;
+      rows.push(withDelete(entry.path, shown, { kind: 'path', path: entry.path }, m ? t('del.menu.media') : t('del.menu')));
       if (isOpen) walk(entry.path, depth + 1);
     }
   };
@@ -226,7 +253,9 @@ export function FileTree({ projectDir, projectName, media, activeMediaId, refres
         {outside.length > 0 && (
           <>
             <Caption1 style={{ display: 'block', padding: '8px 8px 2px', color: tokens.colorNeutralForeground3 }}>{t('files.outside')}</Caption1>
-            {outside.map((m) => (
+            {outside.map((m) =>
+              withDelete(
+                m.ref.id,
               <button
                 key={m.ref.id}
                 type="button"
@@ -240,8 +269,11 @@ export function FileTree({ projectDir, projectName, media, activeMediaId, refres
                 <span className={mergeClasses(styles.icon, styles.iconMedia)}>{m.summary && !m.summary.hasVideo ? <MusicNote220Regular /> : <Video20Regular />}</span>
                 <span className={styles.name}>{m.ref.label ?? m.absPath.split(/[\\/]/).pop()}</span>
                 <span className={styles.tag}>{m.ref.id}</span>
-              </button>
-            ))}
+              </button>,
+                { kind: 'media', id: m.ref.id },
+                t('del.menu.media'),
+              ),
+            )}
           </>
         )}
       </div>

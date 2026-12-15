@@ -175,6 +175,11 @@ export class RenderService {
     return task;
   }
 
+  /** A render of the piece is queued or running (it cannot be deleted meanwhile). */
+  rendering(projectDir: string, pieceId: string): boolean {
+    return [...this.queue, ...(this.running ? [this.running] : [])].some((j) => j.project.dir === projectDir && j.piece.id === pieceId);
+  }
+
   /** Cancel every render of another project (one was opened instead). */
   cancelOthers(projectDir: string | null): void {
     for (const job of [...this.queue, ...(this.running ? [this.running] : [])]) if (job.project.dir !== projectDir) this.cancel(job);
