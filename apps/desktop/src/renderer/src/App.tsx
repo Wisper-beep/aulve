@@ -1266,7 +1266,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             {pageTab && (
               <div className={styles.page} data-testid="tab-page" data-tab={pageTab}>
                 {pagePieceId ? (
-                  pagePiece && !pagePiece.error && pagePiece.format ? (
+                  project && pagePiece && !pagePiece.error && pagePiece.format ? (
                     <PiecePane
                       key={pagePiece.id}
                       piece={pagePiece}
@@ -1277,6 +1277,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                       timelineHeight={timelineHeight}
                       theme={settings.theme}
                       onFrame={(f) => pieceFrames.current.set(pagePiece.id, f)}
+                      projectDir={project.dir}
+                      flush={() => pieces.flush(pagePiece.id)}
+                      onError={(error) => setNotice(errorNotice(t, error))}
                     />
                   ) : pagePiece?.error ? (
                     <EmptyHint icon={<MoviesAndTv20Regular />} text={`${t('piece.cannotRun')} ${pagePiece.error.message}${pagePiece.error.hint ? ` ${pagePiece.error.hint}` : ''}`} />

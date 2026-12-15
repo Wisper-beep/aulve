@@ -9,3 +9,4 @@ export * from './schemas/interpretation.js';
 export * from './share-url.js';
 export * from './motion.js';
 export * from './schemas/template.js';
+export * from './schemas/render.js';

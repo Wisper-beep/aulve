@@ -24,6 +24,7 @@ const api: AulveApi = {
     reveal: (dir) => ipcRenderer.invoke(IPC.projectReveal, dir),
     listDir: (path) => ipcRenderer.invoke(IPC.projectListDir, path),
     openFile: (path) => ipcRenderer.invoke(IPC.projectOpenFile, path),
+    revealFile: (path) => ipcRenderer.invoke(IPC.projectRevealFile, path),
     forgetRecent: (dir) => ipcRenderer.invoke(IPC.projectForgetRecent, dir),
     onChanged: (listener) => {
       const handler = (_e: Electron.IpcRendererEvent, project: OpenProject | null) => listener(project);
@@ -119,6 +120,7 @@ const api: AulveApi = {
     templates: () => ipcRenderer.invoke(IPC.piecesTemplates),
     create: (template) => ipcRenderer.invoke(IPC.piecesCreate, template),
     setParams: (id, patch) => ipcRenderer.invoke(IPC.piecesSetParams, id, patch),
+    render: (id, options) => ipcRenderer.invoke(IPC.piecesRender, id, options),
     onChanged: (listener) => {
       const handler = (_e: Electron.IpcRendererEvent, change: PieceChange) => listener(change);
       ipcRenderer.on(IPC.piecesChangedEvent, handler);

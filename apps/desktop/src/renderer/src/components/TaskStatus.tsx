@@ -3,7 +3,7 @@
  * task (started here or by an agent) with its progress, result or error, and a cancel button.
  */
 import { Button, Caption1, Popover, PopoverSurface, PopoverTrigger, ProgressBar, Spinner, Text, makeStyles, tokens } from '@fluentui/react-components';
-import { Bot16Regular, CheckmarkCircle16Filled, DataHistogram16Regular, Dismiss16Regular, DismissCircle16Regular, ErrorCircle16Filled, Image16Regular } from '@fluentui/react-icons';
+import { Bot16Regular, CheckmarkCircle16Filled, DataHistogram16Regular, Dismiss16Regular, DismissCircle16Regular, ErrorCircle16Filled, Image16Regular, Open16Regular } from '@fluentui/react-icons';
 import { useEffect, useMemo, useState } from 'react';
 import type { AnalysisTask } from '../../../shared/api';
 import { type MessageKey, hasMessage, useI18n } from '../i18n';
@@ -126,6 +126,7 @@ function TaskItem({ task, onView }: { task: AnalysisTask; onView: () => void }) 
   const { t } = useI18n();
   const [cancelling, setCancelling] = useState(false);
   const pictures = (task.kind === 'frames' || task.kind === 'compare' || task.kind === 'track') && task.state === 'done' && task.result && Object.keys(task.result.files).length > 0;
+  const video = task.kind === 'render' && task.state === 'done' && typeof task.result?.summary.file === 'string' ? task.result.summary.file : null;
   const kindKey = `tasks.kind.${task.kind}`;
   const name = hasMessage(kindKey) ? t(kindKey) : task.title;
   const active = ACTIVE.has(task.state);
@@ -142,12 +143,17 @@ function TaskItem({ task, onView }: { task: AnalysisTask; onView: () => void }) 
         {task.state === 'cancelled' && <DismissCircle16Regular />}
         <span className={styles.name}>
           {name}
-          {task.meta.media ? ` · ${task.meta.media}` : ''}
+          {task.meta.media ? ` · ${task.meta.media}` : task.meta.piece ? ` · ${task.meta.piece}` : ''}
         </span>
         {task.meta.source === 'agent' && <Bot16Regular aria-label={t('tasks.byAgent')} />}
         {pictures && (
           <Button size="small" appearance="subtle" icon={<Image16Regular />} onClick={onView} data-testid={`task-view-${task.taskId}`}>
             {t('frames.open')}
+          </Button>
+        )}
+        {video && (
+          <Button size="small" appearance="subtle" icon={<Open16Regular />} onClick={() => void api.project.openFile(video)} data-testid={`task-open-${task.taskId}`}>
+            {t('render.open')}
           </Button>
         )}
         {active && <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} disabled={cancelling} onClick={() => void cancel()} aria-label={t('tasks.cancel')} title={t('tasks.cancel')} data-testid={`task-cancel-${task.taskId}`} />}

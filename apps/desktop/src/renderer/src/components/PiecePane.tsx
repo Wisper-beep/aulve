@@ -5,13 +5,14 @@
  */
 import { Body1, Button, Spinner, Tooltip, makeStyles, mergeClasses, tokens } from '@fluentui/react-components';
 import { ArrowClockwise16Regular, ChevronDoubleLeft20Regular, ChevronDoubleRight20Regular, Next20Regular, Pause20Regular, Play20Regular, Previous20Regular } from '@fluentui/react-icons';
-import { type ParamValue, createTimeline, formatFrame, frameSeconds, parseFps, pieceTimelineFile } from '@aulve/core';
+import { type AulveErrorInfo, type ParamValue, createTimeline, formatFrame, frameSeconds, parseFps, pieceTimelineFile } from '@aulve/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PieceView, Selection } from '../../../shared/api';
-import { templateUrl } from '../../../shared/template-bridge';
+import { MARKER_ROWS, templateUrl } from '../../../shared/template-bridge';
 import { useI18n } from '../i18n';
 import { type PageError, PieceBridge } from '../piece-bridge';
 import { useShellStyles } from '../styles';
+import { RenderMenu } from './RenderMenu';
 import { TimelineView } from './Timeline';
 
 const useStyles = makeStyles({
@@ -49,8 +50,8 @@ const useStyles = makeStyles({
   },
   errorText: { flexGrow: 1, minWidth: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: tokens.fontFamilyMonospace, fontSize: tokens.fontSizeBase200 },
   transport: { display: 'flex', alignItems: 'center', flexShrink: 0 },
-  label: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap', flexShrink: 0, marginLeft: tokens.spacingHorizontalS, fontWeight: tokens.fontWeightSemibold },
-  dim: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground3, whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: tokens.spacingHorizontalS, fontSize: tokens.fontSizeBase200 },
+  label: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground1, whiteSpace: 'nowrap', flexShrink: 1, minWidth: '3em', overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: tokens.spacingHorizontalS, fontWeight: tokens.fontWeightSemibold },
+  dim: { fontFamily: tokens.fontFamilyMonospace, color: tokens.colorNeutralForeground3, whiteSpace: 'nowrap', minWidth: 0, flexShrink: 50, overflow: 'hidden', textOverflow: 'ellipsis', marginLeft: tokens.spacingHorizontalS, fontSize: tokens.fontSizeBase200 },
 });
 
 const ERROR_TEXT = { load: 'piece.error.load', setup: 'piece.error.setup', render: 'piece.error.render' } as const;
@@ -67,9 +68,14 @@ export interface PiecePaneProps {
   timelineHeight: string;
   theme?: string;
   onFrame?: (frame: number) => void;
+  /** The project folder (renders and their tasks). */
+  projectDir: string;
+  /** Write pending parameter edits (before a render). */
+  flush: () => Promise<void>;
+  onError: (error: AulveErrorInfo) => void;
 }
 
-export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame }: PiecePaneProps) {
+export function PiecePane({ piece, values, fileVersion, active, initialFrame, timelineHeight, theme, onFrame, projectDir, flush, onError }: PiecePaneProps) {
   const styles = useStyles();
   const shell = useShellStyles();
   const { t } = useI18n();
@@ -269,6 +275,7 @@ export function PiecePane({ piece, values, fileVersion, active, initialFrame, ti
               {drawMs !== null ? ` · ${t('piece.drawMs', { ms: String(drawMs) })}` : ''}
             </span>
             <span className={shell.spacer} />
+            <RenderMenu piece={piece} projectDir={projectDir} selection={selection} beforeRender={flush} onError={onError} />
             <Tooltip content={t('piece.reload')} relationship="label">
               <Button size="small" appearance="subtle" icon={<ArrowClockwise16Regular />} onClick={() => setReloads((n) => n + 1)} data-testid="piece-reload" />
             </Tooltip>
@@ -290,7 +297,8 @@ export function PiecePane({ piece, values, fileVersion, active, initialFrame, ti
               title={piece.id}
               sandbox="allow-scripts"
               className={mergeClasses(styles.frame, shown === null && styles.waiting)}
-              style={{ width: format.width, height: format.height, transform: `translate(${left}px, ${top}px) scale(${scale})` }}
+              // One row taller than the format: the marker row (template-bridge.ts), clipped here as in a render.
+              style={{ width: format.width, height: format.height + MARKER_ROWS, clipPath: `inset(0 0 ${MARKER_ROWS}px 0)`, transform: `translate(${left}px, ${top}px) scale(${scale})` }}
               tabIndex={-1}
               data-testid="piece-frame"
               onLoad={() => bridge.attach(iframeRef.current)}

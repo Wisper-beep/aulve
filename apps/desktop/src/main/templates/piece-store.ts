@@ -108,7 +108,8 @@ export async function listPieces(project: OpenProject): Promise<PieceView[]> {
   return Promise.all(ids.map((id) => readPiece(project, id)));
 }
 
-async function requirePiece(project: OpenProject, id: string): Promise<PieceView & { params: NonNullable<PieceView['params']> }> {
+/** A piece that exists and whose template can be read (E_PIECE_NOT_FOUND, or the piece's own error). */
+export async function requirePiece(project: OpenProject, id: string): Promise<PieceView & { params: NonNullable<PieceView['params']> }> {
   const piece = await readPiece(project, id);
   if (piece.error?.code === 'E_TEMPLATE_MISSING' && !(await isDir(pieceDir(project, id)))) {
     throw new AulveError('E_PIECE_NOT_FOUND', `No piece "${id}"`, 'aulve_list_templates lists the pieces of the project.');

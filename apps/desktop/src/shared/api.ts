@@ -19,6 +19,7 @@ import type {
   PeaksFile,
   PieceFormat,
   ProjectManifest,
+  RenderOptionsInput,
   TimelineFile,
 } from '@aulve/core';
 
@@ -316,7 +317,7 @@ export interface AnalysisTask {
   /** Every parameter, defaults included. */
   params: Record<string, unknown>;
   /** Set by the app: project folder, media id, who started it. */
-  meta: { project?: string; media?: string; source?: 'app' | 'agent' };
+  meta: { project?: string; media?: string; /** Renders: the piece. */ piece?: string; source?: 'app' | 'agent' };
   state: AnalysisTaskState;
   progress: { fraction: number | null; message: string | null };
   /** Done straight from an earlier result with the same media content and parameters. */
@@ -501,6 +502,8 @@ export interface AulveApi {
     listDir(path: string): Promise<Result<ProjectEntry[]>>;
     /** Open a file of the open project with the system's default app. */
     openFile(path: string): Promise<Result<void>>;
+    /** Show a file of the open project in the system's file manager. */
+    revealFile(path: string): Promise<Result<void>>;
     forgetRecent(dir: string): Promise<Settings>;
     /** Fires when the open project changes (opened, media imported, files edited). */
     onChanged(listener: (project: OpenProject | null) => void): () => void;
@@ -587,6 +590,8 @@ export interface AulveApi {
     /** Make a piece from a built-in template (copied into templates/). */
     create(template: string): Promise<Result<PieceView>>;
     setParams(id: string, patch: PieceParamsPatch): Promise<Result<PieceView>>;
+    /** Start a render (a task in the task list, kind "render"). */
+    render(id: string, options: RenderOptionsInput): Promise<Result<AnalysisTask>>;
     onChanged(listener: (change: PieceChange) => void): () => void;
   };
   interpretations: {
@@ -615,6 +620,7 @@ export const IPC = {
   projectReveal: 'project:reveal',
   projectListDir: 'project:list-dir',
   projectOpenFile: 'project:open-file',
+  projectRevealFile: 'project:reveal-file',
   projectForgetRecent: 'project:forget-recent',
   mediaImportInteractive: 'media:import-interactive',
   mediaList: 'media:list',
@@ -658,6 +664,7 @@ export const IPC = {
   piecesTemplates: 'pieces:templates',
   piecesCreate: 'pieces:create',
   piecesSetParams: 'pieces:set-params',
+  piecesRender: 'pieces:render',
   piecesChangedEvent: 'pieces:changed-event',
   uiReport: 'ui:report',
   mcpState: 'mcp:state',

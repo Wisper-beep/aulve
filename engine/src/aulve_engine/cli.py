@@ -85,6 +85,21 @@ def main(argv: list[str] | None = None) -> int:
     fetch.add_argument("--node", help="JavaScript runtime for YouTube (a Node 22+ executable)")
     fetch.add_argument("--proxy", help="e.g. http://127.0.0.1:7890 (default: the system proxy)")
 
+    encode = sub.add_parser("encode", help="encode raw BGRA frames from stdin into one segment (prints JSON lines)")
+    encode.add_argument("--out", required=True, help="segment file to write")
+    encode.add_argument("--width", type=int, required=True)
+    encode.add_argument("--height", type=int, required=True)
+    encode.add_argument("--fps", required=True, help="e.g. 30 or 30000/1001")
+    encode.add_argument("--frames", type=int, required=True, help="frames to read")
+    encode.add_argument("--codec", default="h264", help="h264, vp9, av1 or prores")
+    encode.add_argument("--quality", default="standard", help="draft, standard or high")
+    encode.add_argument("--alpha", action="store_true", help="keep the alpha channel (prores, vp9)")
+    join = sub.add_parser("join", help="join encoded segments without encoding them again (prints JSON lines)")
+    join.add_argument("--out", required=True)
+    join.add_argument("--fps", required=True)
+    join.add_argument("--parts", nargs="+", required=True)
+    join.add_argument("--frames", type=int, nargs="+", required=True, help="expected frames of each part")
+
     args = parser.parse_args(argv)
 
     if args.command == "health":
@@ -113,6 +128,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "fetch":
         return _fetch(args)
+    if args.command == "encode":
+        from .encode import cli_encode
+
+        return cli_encode(args, sys.stdin.buffer, lambda line: print(line, flush=True))
+    if args.command == "join":
+        from .encode import cli_join
+
+        return cli_join(args, lambda line: print(line, flush=True))
     if args.command == "synth":
         from . import synth
 

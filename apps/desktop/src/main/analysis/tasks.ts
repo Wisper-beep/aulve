@@ -35,6 +35,8 @@ export class AnalysisTasks {
   private readonly listeners = new Set<(task: AnalysisTask) => void>();
   private readonly links = new Map<string, TaskLink>();
   private readonly requests = new Map<string | number, number>();
+  /** Tasks the app runs itself (renders): how to cancel each. */
+  private readonly local = new Map<string, () => void>();
 
   constructor(private readonly engine: TaskEngine) {
     engine.onNotification((method, params) => {
@@ -78,6 +80,24 @@ export class AnalysisTasks {
     return this.tasks.get(snapshot.taskId) ?? snapshot;
   }
 
+  /**
+   * A task the app runs itself rather than the engine (a render): listed, followed and cancelled
+   * like the engine's. The caller reports every change with `updateLocal`.
+   */
+  addLocal(task: AnalysisTask, cancel: () => void, link?: TaskLink): void {
+    this.local.set(task.taskId, cancel);
+    if (link) {
+      this.links.set(task.taskId, link);
+      if (link.request !== undefined) this.requests.set(link.request, Date.now());
+    }
+    this.update(task);
+  }
+
+  updateLocal(task: AnalysisTask): void {
+    this.update(task);
+    if (isFinished(task)) this.local.delete(task.taskId);
+  }
+
   /** How an agent started the task, if one did. */
   linkOf(taskId: string): TaskLink | undefined {
     return this.links.get(taskId);
@@ -108,7 +128,9 @@ export class AnalysisTasks {
   async cancel(taskId: string): Promise<AnalysisTask> {
     const task = this.get(taskId);
     if (isFinished(task)) return task;
-    this.update(await this.engine.request<AnalysisTask>('task.cancel', { taskId }, 10_000));
+    const local = this.local.get(taskId);
+    if (local) local();
+    else this.update(await this.engine.request<AnalysisTask>('task.cancel', { taskId }, 10_000));
     return this.wait(taskId, 5_000);
   }
 
@@ -153,7 +175,7 @@ export class AnalysisTasks {
 
   private engineGone(): void {
     for (const t of [...this.tasks.values()]) {
-      if (isFinished(t)) continue;
+      if (isFinished(t) || this.local.has(t.taskId)) continue; // the app's own tasks notice by themselves
       this.update({
         ...t,
         state: 'failed',

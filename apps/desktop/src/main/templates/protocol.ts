@@ -10,7 +10,7 @@
 import { extname } from 'node:path';
 import { TEMPLATE_RESERVED_PREFIX } from '@aulve/core';
 import { type WebContents, protocol } from 'electron';
-import { TEMPLATE_SCHEME } from '../../shared/template-bridge.js';
+import { BRIDGE, MARKER_ROWS, TEMPLATE_SCHEME } from '../../shared/template-bridge.js';
 import { mediaContentType, serveFile } from '../media-protocol.js';
 import { insideFolder, safeEntry } from './files.js';
 
@@ -72,14 +72,62 @@ export interface TemplateProtocolDeps {
 
 /**
  * The page the render window loads: the piece's entry page in a sandboxed iframe of the format's
- * size, exactly as the window's preview holds it.
+ * size plus the marker row, exactly as the window's preview holds it. Its script (RENDER_HOST_SCRIPT) is loaded before
+ * the iframe, so the page's "ready" is never missed. With `alpha` the background stays clear.
  */
-export function renderHostPage(width: number, height: number, entry: string, query: string): string {
+export function renderHostPage(width: number, height: number, entry: string, query: string, alpha = false): string {
   const src = `/${entry.split('/').map(encodeURIComponent).join('/')}${query ? `?${encodeURI(query)}` : ''}`;
   return `<!doctype html>
-<html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;overflow:hidden;background:#000}iframe{display:block;border:0;width:${width}px;height:${height}px}</style></head>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;overflow:hidden;background:${alpha ? 'transparent' : '#000'}}iframe{display:block;border:0;width:${width}px;height:${height + MARKER_ROWS}px}</style>
+<script src="/${TEMPLATE_RESERVED_PREFIX}/render-host.js"></script></head>
 <body><iframe id="piece" sandbox="allow-scripts" src="${src.replace(/"/g, '%22')}"></iframe></body></html>`;
 }
+
+/**
+ * The render host page's script: talks to the piece like the window's PieceBridge does. The main
+ * process calls `__aulveHost.ready()` and `__aulveHost.request({type, ...})` with executeJavaScript;
+ * each resolves with the page's answer (`ready`, `done` or `error`). An error the page reports
+ * outside a request (an unhandled rejection after a frame was done) fails the next request.
+ */
+export const RENDER_HOST_SCRIPT = `(() => {
+  const BRIDGE = ${JSON.stringify(BRIDGE)};
+  const piece = () => document.getElementById('piece');
+  let resolveReady;
+  const ready = new Promise((r) => { resolveReady = r; });
+  const waiting = new Map();
+  let nextId = 1;
+  let stray = null;
+  addEventListener('message', (e) => {
+    const f = piece();
+    if (!f || e.source !== f.contentWindow) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object' || m.bridge !== BRIDGE) return;
+    if (m.type === 'ready') return resolveReady(m);
+    if (m.type === 'error' && m.id === undefined) {
+      if (m.phase === 'load') resolveReady(m);
+      else stray = stray || m;
+      return;
+    }
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    w(m);
+  });
+  window.__aulveHost = Object.freeze({
+    ready: () => ready,
+    request: (msg) => {
+      if (stray) { const s = stray; stray = null; return Promise.resolve(s); }
+      return new Promise((resolve) => {
+        const id = nextId++;
+        waiting.set(id, (m) => {
+          if (m.type === 'done' && stray) { const s = stray; stray = null; resolve(s); } else resolve(m);
+        });
+        piece().contentWindow.postMessage(Object.assign({}, msg, { bridge: BRIDGE, id }), '*');
+      });
+    },
+  });
+})();
+`;
 
 function text(body: string, type: string, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(body, { status, headers: { ...COMMON, 'Content-Type': type, ...extra } });
@@ -98,13 +146,16 @@ export async function templateResponse(request: Request, deps: TemplateProtocolD
   if (path === '') path = 'index.html';
 
   if (path === `${TEMPLATE_RESERVED_PREFIX}/runtime.js`) return text(deps.runtime, TYPES['.js']!);
+  if (path === `${TEMPLATE_RESERVED_PREFIX}/render-host.js`) return text(RENDER_HOST_SCRIPT, TYPES['.js']!);
   if (path === `${TEMPLATE_RESERVED_PREFIX}/render-host.html`) {
     const w = Number(url.searchParams.get('w'));
     const h = Number(url.searchParams.get('h'));
     if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) return text('bad size', 'text/plain', 400);
     const entry = url.searchParams.get('entry') ?? 'index.html';
     if (!safeEntry(entry)) return text('bad entry', 'text/plain', 400);
-    return text(renderHostPage(w, h, entry, url.searchParams.get('q') ?? ''), TYPES['.html']!, 200, { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-src " + `${TEMPLATE_SCHEME}:` });
+    return text(renderHostPage(w, h, entry, url.searchParams.get('q') ?? '', url.searchParams.get('alpha') === '1'), TYPES['.html']!, 200, {
+      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src ${TEMPLATE_SCHEME}:`,
+    });
   }
   if (path.startsWith(`${TEMPLATE_RESERVED_PREFIX}/media/`)) {
     const file = deps.mediaFile(path.slice(`${TEMPLATE_RESERVED_PREFIX}/media/`.length));

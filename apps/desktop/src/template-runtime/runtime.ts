@@ -18,7 +18,7 @@
  * Built on its own (an IIFE, no imports at run time) into the main process bundle.
  */
 import { CSS_EASINGS, cubicBezier, interpolate, linear, parseEasing, seededRandom, spring, springProgress } from '@aulve/core/motion';
-import { BRIDGE, type BridgeFormat, type BridgeParams, type ErrorPhase, type HostMessage, type PageMessage } from '../shared/template-bridge.js';
+import { BRIDGE, type BridgeFormat, type BridgeParams, type ErrorPhase, type HostMessage, MARKER_CELLS, type PageMessage, markerBits, markerCellWidth } from '../shared/template-bridge.js';
 
 interface SetupContext {
   params: BridgeParams;
@@ -54,6 +54,40 @@ let current = 0;
 let pending: Promise<unknown>[] = [];
 /** Requests run one at a time, in order. */
 let queue: Promise<unknown> = Promise.resolve();
+/** Draws so far (0 to 255, then 0 again), shown in the marker row. */
+let draws = 0;
+let marker: HTMLElement | null = null;
+let markerFor = '';
+let sizeStyle: HTMLStyleElement | null = null;
+
+/**
+ * The page is one row taller than the format (the marker row): keep <html> at the format's height,
+ * so layouts in % are exact, and show the draw count in the row below the frame (template-bridge.ts).
+ */
+function showMarker(draw: number): void {
+  const f = format!;
+  const key = `${f.width}x${f.height}`;
+  if (!sizeStyle?.isConnected || !marker?.isConnected || markerFor !== key) {
+    sizeStyle?.remove();
+    marker?.remove();
+    sizeStyle = document.createElement('style');
+    sizeStyle.textContent = `html:root { height: ${f.height}px; }`;
+    (document.head ?? document.documentElement).prepend(sizeStyle);
+    const cw = markerCellWidth(f.width);
+    marker = document.createElement('aulve-marker');
+    marker.setAttribute('aria-hidden', 'true');
+    marker.style.cssText = `all: initial; position: fixed; left: 0; top: ${f.height}px; width: ${f.width}px; height: 1px; background: #000; z-index: 2147483647; pointer-events: none; display: block; contain: strict;`;
+    for (let i = 0; i < MARKER_CELLS; i++) {
+      const cell = document.createElement('aulve-marker-cell');
+      cell.style.cssText = `all: initial; position: absolute; top: 0; left: ${i * cw}px; width: ${cw}px; height: 1px; display: block; background: #000;`;
+      marker.appendChild(cell);
+    }
+    document.documentElement.appendChild(marker);
+    markerFor = key;
+  }
+  const bits = markerBits(draw);
+  for (let i = 0; i < MARKER_CELLS; i++) (marker.children[i] as HTMLElement).style.background = bits[i] ? '#fff' : '#000';
+}
 
 function post(message: PageMessage): void {
   window.parent.postMessage(message, '*');
@@ -101,6 +135,8 @@ async function draw(frame: number): Promise<void> {
   await settle();
   // Animations made during render start now: set them to the frame's time too.
   syncAnimations(ctx.time);
+  draws = (draws + 1) & 0xff;
+  showMarker(draws);
   // Two animation frames: style, layout and paint of this frame have happened.
   await nextAnimationFrame();
   await nextAnimationFrame();
@@ -139,7 +175,7 @@ async function handle(msg: HostMessage): Promise<void> {
       if (!format) throw new Error('Asked for a frame before init.');
       await draw(clampFrame(msg.frame));
     }
-    post({ bridge: BRIDGE, type: 'done', id: msg.id, frame: current, ms: Math.round(performance.now() - started) });
+    post({ bridge: BRIDGE, type: 'done', id: msg.id, frame: current, ms: Math.round(performance.now() - started), draw: draws });
   } catch (e) {
     post({ bridge: BRIDGE, type: 'error', id: msg.id, frame: current, phase, ...describe(e) });
   }

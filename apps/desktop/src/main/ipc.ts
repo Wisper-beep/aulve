@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { type BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import { app } from 'electron';
-import { AulveError, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
+import { AulveError, type RenderOptionsInput, briefGuidance, findShareUrl, isAulveError } from '@aulve/core';
 import { type AnalysisRequest, type Annotation, type AppInfo, type FetchOptions, IPC, type ImportMode, type McpSetupKind, type OpenProject, type PieceParamsPatch, type Result, type SettingsPatch, type UiState } from '../shared/api.js';
 export { EMPTY_UI } from './ui-state.js';
 import { loadAnalysisResult, loadMarkers, loadTaskImage } from './analysis/results.js';
@@ -25,11 +25,14 @@ import { createProject, folderContents, openProject } from './project/project-st
 import type { SettingsStore } from './settings.js';
 import { builtinTemplatesDir } from './paths.js';
 import { createPiece, listBuiltinTemplates, listPieces, readPiece, setPieceParams } from './templates/piece-store.js';
+import type { RenderService } from './render/render-service.js';
 
 export interface AppContext {
   settings: SettingsStore;
   engine: EngineManager;
   tasks: AnalysisTasks;
+  /** Renders of pieces (absent in unit tests). */
+  renders?: RenderService;
   window: () => BrowserWindow | undefined;
   currentProject: OpenProject | null;
   /** What the window shows, as it last reported (for aulve_get_selection). */
@@ -65,6 +68,7 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   ctx.currentProject = project;
   // Analyses of the previous project are of no use now.
   ctx.tasks.cancelOthers(project?.dir ?? null);
+  ctx.renders?.cancelOthers(project?.dir ?? null);
   ctx.ui = { ...EMPTY_UI };
   ctx.diag?.project(project);
   if (!project) return;
@@ -393,6 +397,11 @@ export function registerIpc(ctx: AppContext): void {
       if (failed) throw new AulveError('E_OPEN_FAILED', `Could not open ${file}: ${failed}`, 'Open it from the file manager instead.');
     }),
   );
+  handle(IPC.projectRevealFile, (_e, path: unknown) =>
+    asResult(async () => {
+      shell.showItemInFolder(insideProject(requireProject(ctx).dir, typeof path === 'string' ? path : ''));
+    }),
+  );
   handle(IPC.projectForgetRecent, (_e, dir: string) => ctx.settings.removeRecent(String(dir)));
 
   handle(IPC.mediaImportInteractive, async (_e, mode: ImportMode) => {
@@ -591,6 +600,15 @@ export function registerIpc(ctx: AppContext): void {
     if (result.ok) {
       ctx.diag?.ui('piece.params', { piece: result.value.id }, { detail: { keys: [...Object.keys(patch?.values ?? {}), ...(patch?.reset ?? [])].slice(0, 20), format: patch?.format !== undefined } });
     }
+    return result;
+  });
+
+  handle(IPC.piecesRender, async (_e, id: string, options: unknown) => {
+    const result = await asResult(async () => {
+      if (!ctx.renders) throw new AulveError('E_RENDER_FAILED', 'Rendering is not available here');
+      return ctx.renders.start(requireProject(ctx), String(id), (options && typeof options === 'object' ? options : {}) as RenderOptionsInput, 'app');
+    });
+    if (result.ok) ctx.diag?.ui('piece.render', { piece: String(id) }, { detail: { task: result.value.taskId, ...result.value.params } });
     return result;
   });
 

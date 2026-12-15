@@ -24,6 +24,8 @@ export interface Pieces {
   reset: (id: string, key: string) => void;
   setFormat: (id: string, patch: Partial<PieceFormat>) => void;
   create: (template: string) => Promise<PieceView | null>;
+  /** Write the piece's pending edits now (before a render, which reads params.json). */
+  flush: (id: string) => Promise<void>;
 }
 
 export function usePieces(projectDir: string | null, onError: (error: AulveErrorInfo) => void): Pieces {
@@ -102,6 +104,7 @@ export function usePieces(projectDir: string | null, onError: (error: AulveError
     templates,
     fileVersion: (id) => (versions[id] ?? 0) + (versions['*'] ?? 0),
     values: (piece) => ({ ...(piece.values ?? {}), ...(edits[piece.id] ?? {}) }),
+    flush,
     setValue: (id, key, value) => {
       setEdits((e) => ({ ...e, [id]: { ...e[id], [key]: value } }));
       window.clearTimeout(timers.current.get(id));

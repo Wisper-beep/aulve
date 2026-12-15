@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { BrowserWindow, app, shell } from 'electron';
+import { BrowserWindow, app, powerSaveBlocker, shell } from 'electron';
 import { AnalysisTasks } from './analysis/tasks.js';
 import { Diagnostics } from './diagnostics/index.js';
 import { EngineManager } from './engine/manager.js';
@@ -16,6 +16,9 @@ import { SettingsStore } from './settings.js';
 import { titleBarOptions } from './window-chrome.js';
 import { pieceDir } from './templates/piece-store.js';
 import { guardTemplateFrames, handleTemplateProtocol } from './templates/protocol.js';
+import { openCapture } from './render/capture.js';
+import { engineEncoder } from './render/engine-encoder.js';
+import { RenderService } from './render/render-service.js';
 import templateRuntime from 'virtual:aulve-template-runtime';
 import windowIcon from '../../resources/icon.png?asset';
 
@@ -89,7 +92,20 @@ async function main(): Promise<void> {
     uvEnv: { UV_PYTHON_INSTALL_MIRROR: engineSettings.pythonInstallMirror, UV_DEFAULT_INDEX: engineSettings.defaultIndex },
   });
 
-  const ctx: AppContext = { settings, engine, tasks: new AnalysisTasks(engine), window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
+  const tasks = new AnalysisTasks(engine);
+  const renders = new RenderService({
+    tasks,
+    encoder: () => engineEncoder((args, opts) => engine.spawnTool(args, {}, opts), (line) => engine.appendLog('engine', `[encode] ${line}`)),
+    openFrames: (req, signal) => openCapture(req, signal, guardRenderWindow),
+    runtime: templateRuntime,
+    // Tests use short segments, so joins and resumes happen in short renders.
+    ...(Number(process.env.AULVE_RENDER_SEGMENT_SECONDS) > 0 && { segmentSeconds: Number(process.env.AULVE_RENDER_SEGMENT_SECONDS) }),
+    keepAwake: () => {
+      const id = powerSaveBlocker.start('prevent-app-suspension');
+      return () => powerSaveBlocker.stop(id);
+    },
+  });
+  const ctx: AppContext = { settings, engine, tasks, renders, window: () => mainWindow, currentProject: null, ui: { ...EMPTY_UI }, mcp: null, watcher: null };
   // The run log and the activity history (docs/01-DESIGN.md section 8.5); not in the smoke run.
   const diag = smokeMode
     ? null
@@ -171,16 +187,21 @@ async function main(): Promise<void> {
     if (!opened.ok) console.error(`aulve: cannot open ${projectArg}: ${opened.error.code} ${opened.error.message}`);
   }
 
+  // Renders draw in hidden windows of their own: they must not keep the app open once its window is gone.
+  const mainClosed = () => {
+    mainWindow = undefined;
+    renders.cancelOthers(null);
+  };
   mainWindow = createWindow(settings.get().theme);
-  mainWindow.on('closed', () => (mainWindow = undefined));
+  mainWindow.on('closed', mainClosed);
   watchWindow(mainWindow, diag);
   void engine.start();
   void ctx.mcp.apply(settings.get().mcp);
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (!mainWindow) {
       mainWindow = createWindow(settings.get().theme);
-      mainWindow.on('closed', () => (mainWindow = undefined));
+      mainWindow.on('closed', mainClosed);
     }
   });
 
@@ -190,6 +211,7 @@ async function main(): Promise<void> {
     stopping = true;
     event.preventDefault();
     ctx.watcher?.close();
+    renders.cancelOthers(null);
     diag?.app('quit');
     void Promise.allSettled([engine.stop(), ctx.mcp?.stop()])
       .then(() => diag?.flush())
@@ -199,6 +221,13 @@ async function main(): Promise<void> {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
+}
+
+/** A render window shows template pages only: no navigation away, no new windows. */
+function guardRenderWindow(win: BrowserWindow): void {
+  guardTemplateFrames(win.webContents);
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
 /** Window crashes, hangs and errors (uncaught ones included) go to the run log. */

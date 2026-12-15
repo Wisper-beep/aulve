@@ -73,9 +73,16 @@ describe('template protocol', () => {
 
     const host = await get('aulve-template://intro/__aulve/render-host.html?w=1080&h=1920&entry=index.html&q=job%3D1');
     const html = await host.text();
-    expect(html).toContain('width:1080px;height:1920px');
+    expect(html).toContain('width:1080px;height:1921px');
     expect(html).toContain('sandbox="allow-scripts"');
     expect(html).toContain('src="/index.html?job=1"');
+    // Its script comes before the iframe (the page's "ready" is not missed); scripts only from itself.
+    expect(html.indexOf('render-host.js')).toBeLessThan(html.indexOf('<iframe'));
+    expect(host.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(html).toContain('background:#000');
+    expect(await (await get('aulve-template://intro/__aulve/render-host.html?w=8&h=8&alpha=1')).text()).toContain('background:transparent');
+    const script = await (await get('aulve-template://intro/__aulve/render-host.js')).text();
+    expect(script).toContain('__aulveHost');
     expect((await get('aulve-template://intro/__aulve/render-host.html?w=0&h=10')).status).toBe(400);
     expect((await get('aulve-template://intro/__aulve/render-host.html?w=10&h=10&entry=../x.html')).status).toBe(400);
   });
