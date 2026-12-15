@@ -5,7 +5,7 @@
  * Plain Node. The app's own writes notify the window directly; the watcher
  * catches the rest, debounced.
  */
-import { type FSWatcher, mkdirSync, watch } from 'node:fs';
+import { type FSWatcher, existsSync, mkdirSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { ANNOTATIONS_DIR, BRIEFS_DIR, INTERPRETATIONS_DIR, PARAMS_FILE, TEMPLATES_DIR } from '@aulve/core';
 
@@ -83,6 +83,9 @@ export function watchProject(dir: string, on: WatchCallbacks, debounceMs = 120):
         // The piece's own folder: made or removed ('rename') changes its files; a 'change' is only its
         // time stamp moving because a file in it changed, which has its own event.
         if (parts.length === 1 && event !== 'rename') return;
+        // macOS (FSEvents) can report the watched folder itself under its own name, e.g. when it was
+        // just made: not a piece unless one is really called that.
+        if (parts.length === 1 && id === TEMPLATES_DIR && !existsSync(join(dir, TEMPLATES_DIR, id))) return;
         const kind = parts.length === 2 && name === PARAMS_FILE ? 'params' : 'files';
         later(`p:${id}:${kind}`, () => pieces(id, kind));
       },

@@ -23,9 +23,10 @@ beforeEach(async () => {
     { annotations: (id) => events.push(`a:${id}`), briefs: () => events.push('b'), interpretations: (id) => events.push(`i:${id}`), pieces: (id, kind) => events.push(`p:${id}:${kind}`) },
     150,
   );
-  // macOS (FSEvents) can miss writes made in the first moments after a watch starts; in the app the
-  // watcher runs long before anyone writes, so give it that moment here too.
-  await new Promise((r) => setTimeout(r, 250));
+  // macOS (FSEvents) can miss writes made in the first moments after a watch starts (each new watch
+  // restarts the stream it shares with the others); in the app the watcher runs long before anyone
+  // writes, so give it that moment here too.
+  await new Promise((r) => setTimeout(r, 600));
 });
 
 afterEach(async () => {
