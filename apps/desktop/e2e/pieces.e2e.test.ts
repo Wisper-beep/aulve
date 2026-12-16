@@ -192,8 +192,8 @@ ${e.stack ?? ''}`));
     expect(await diff.locator('[data-testid="history-value"][data-key="@format"]').count()).toBe(1);
     await page.screenshot({ path: shot('piece-history') });
 
-    // Compared with step 1 itself (Ctrl+click): nothing differs.
-    await page.locator('[data-testid="history-step"][data-n="1"]').click({ modifiers: ['Control'] });
+    // Compared with step 1 itself (Ctrl+click, Command+click on macOS): nothing differs.
+    await page.locator('[data-testid="history-step"][data-n="1"]').click({ modifiers: ['ControlOrMeta'] });
     await waitFor('compared with step 1', () => diff.getAttribute('data-a'), (a) => a === '1');
     expect(await diff.getAttribute('data-b')).toBe(String(n));
     expect(await diff.getByTestId('history-file').count()).toBe(0);

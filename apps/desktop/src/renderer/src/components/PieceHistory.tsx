@@ -68,6 +68,9 @@ const useStyles = makeStyles({
   gap: { color: tokens.colorNeutralForeground3 },
 });
 
+/** Control+click is a right click on macOS: there the key is Command. */
+const COMPARE_KEY = /Mac/.test(navigator.userAgent) ? '⌘' : 'Ctrl';
+
 function formatWhen(iso: string, language: string): string {
   const d = new Date(iso);
   const sameDay = d.toDateString() === new Date().toDateString();
@@ -152,7 +155,7 @@ export function PieceHistory({ piece, beforeRestore, onRestored, onError }: Piec
   if (steps.length === 0) return <Caption1 className={styles.muted}>{t('hist.empty')}</Caption1>;
   return (
     <div className={styles.root} data-testid="history">
-      <Caption1 className={styles.muted}>{t('hist.compareHint')}</Caption1>
+      <Caption1 className={styles.muted}>{t('hist.compareHint', { mod: COMPARE_KEY })}</Caption1>
       <div className={styles.list} role="listbox" aria-label={t('params.tab.history')}>
         {[...steps].reverse().map((s) => (
           <button
