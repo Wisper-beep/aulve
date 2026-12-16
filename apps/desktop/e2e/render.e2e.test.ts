@@ -230,7 +230,8 @@ describe.skipIf(!canRunE2e)('render e2e (needs uv and a build)', () => {
     const file = await (async () => {
       await page.getByTestId('render-open-menu').click();
       await page.getByTestId('render-start').click();
-      const s = await waitFor('render finished', renderStatus, (x) => x.failed !== null || (x.file !== null && x.running === null && x.file.includes('marks-')), 5 * 60_000);
+      // The heavy page takes several minutes on CI's macOS runners.
+      const s = await waitFor('render finished', renderStatus, (x) => x.failed !== null || (x.file !== null && x.running === null && x.file.includes('marks-')), 10 * 60_000);
       if (s.failed) throw new Error(s.failed);
       return join(session.projectDir, ...s.file!.split('/'));
     })();
@@ -238,7 +239,7 @@ describe.skipIf(!canRunE2e)('render e2e (needs uv and a build)', () => {
     expect(record.frames).toBe(150);
     expect(record.reusedSegments).toBeGreaterThanOrEqual(1);
     expect(check(file).marks).toEqual([...Array(150).keys()]);
-  });
+  }, 15 * 60_000);
 
   it('mixes a sound placed in the panel, checks the file and adds it to the media with its analyses', async () => {
     const params = join(session.projectDir, 'templates', 'marks', 'params.json');
