@@ -27,6 +27,7 @@ import {
   interpretationFileName,
 } from '@aulve/core';
 import type { DeleteDone, DeleteOptions, DeletePlan, DeleteTarget, OpenProject } from '../../shared/api.js';
+import { historyPath } from '../templates/history.js';
 import { listPieces } from '../templates/piece-store.js';
 import { readAnnotationsFile, writeAnnotationsFile } from './annotation-store.js';
 import { getBrief, listBriefs } from './brief-store.js';
@@ -356,7 +357,8 @@ export function runDelete(project: OpenProject, target: DeleteTarget, options: D
         return done(op.id);
       }
       case 'piece': {
-        const op = await moveToTrash<OpData>(project.dir, 'piece', t.id, [`${TEMPLATES_DIR}/${t.id}`], {}, now);
+        // Its edit history goes with it, and comes back with an undo.
+        const op = await moveToTrash<OpData>(project.dir, 'piece', t.id, [`${TEMPLATES_DIR}/${t.id}`, historyPath(t.id)], {}, now);
         return done(op.id);
       }
       case 'render': {

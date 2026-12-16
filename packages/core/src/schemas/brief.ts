@@ -31,7 +31,22 @@ export function canChangeBriefStatus(from: BriefStatus, to: BriefStatus): boolea
 }
 
 /** Fields of a brief file that only Aulve changes; edits made to them outside Aulve are undone. */
-export const BRIEF_OWNED_FIELDS = ['status', 'sent_at'] as const;
+export const BRIEF_OWNED_FIELDS = ['status', 'sent_at', 'skip_confirmation'] as const;
+
+/** Why an agent may not change the project for a brief yet, or null when it may. */
+export type BriefGateBlock = 'draft' | 'not-confirmed' | 'done';
+
+/**
+ * Whether Aulve's tools that change the project (set parameters, make a piece, render) may act for
+ * a brief: once the person confirmed the agent's interpretation, or, for a brief marked
+ * `skip_confirmation`, once it was handed over. Drafts and briefs marked done never.
+ */
+export function briefGate(brief: { status: BriefStatus; skip_confirmation?: boolean | undefined }): BriefGateBlock | null {
+  if (brief.status === 'draft') return 'draft';
+  if (brief.status === 'done') return 'done';
+  if (brief.status === 'confirmed' || brief.skip_confirmation === true) return null;
+  return 'not-confirmed';
+}
 
 export const BriefIdSchema = z.string().regex(/^b-\d{4,}$/, 'brief ids look like b-0001');
 
@@ -124,6 +139,8 @@ export const BriefSchema = z
     /** Soft acceptance checks. */
     acceptance: lines.default([]),
     status: z.enum(BRIEF_STATUSES),
+    /** A small change: the agent may act once the brief is handed over, without a confirmed interpretation. */
+    skip_confirmation: z.boolean().optional(),
     created_at: isoTime,
     updated_at: isoTime.optional(),
     sent_at: isoTime.optional(),
@@ -149,6 +166,7 @@ export const NewBriefSchema = z
     /** Result files to attach (Aulve pins them and writes their summaries). */
     analysis: analysisPicks.default([]),
     acceptance: lines.default([]),
+    skip_confirmation: z.boolean().optional(),
   })
   .superRefine(checkLists);
 export type NewBrief = z.input<typeof NewBriefSchema>;
@@ -168,6 +186,7 @@ export const BriefPatchSchema = z
     analysis: analysisPicks.optional(),
     acceptance: lines.optional(),
     status: z.enum(BRIEF_STATUSES).optional(),
+    skip_confirmation: z.boolean().optional(),
   })
   .superRefine(checkLists);
 export type BriefPatch = z.input<typeof BriefPatchSchema>;
@@ -211,6 +230,7 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
   // Same names as interpretationFileName / interpretationErrorFileName (interpretation.ts imports this module).
   const interp = `interpretations/${brief.id}.interp.json`;
   const errorFile = `interpretations/${brief.id}.interp.error.json`;
+  const direct = brief.skip_confirmation === true;
   if (o.language === 'zh-CN') {
     const fileNote = `Aulve 打开时会把它当作新的一版（补全帧号、更新状态）。写完后再读一遍这个文件：被收下时会多出 revision 和 written_at；如果出现 ${errorFile}，按里面的原因改好再写。我的回应会写进这个文件的 feedback。`;
     const fileShape = `{"schema": "aulve.interp/1", "brief": "${brief.id}", "summary": 用几句话说要改什么、保留什么, "questions": [不确定的], "assumptions": [自行决定的默认做法], "plan": [步骤], "elements": [{"kind": "range | marker | camera_path | easing | region | text | color | beat_align", "at": 帧地址, "label": 说明}]}`;
@@ -230,16 +250,24 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
         : []),
       ...(o.mcpUrl ? [`- Aulve 的 MCP 服务正在运行（${o.mcpUrl}）。如果已连接，可以用 aulve_get_brief 读取需求包（附带引用的标注），用 aulve_get_selection 读取界面上当前的选区。`] : []),
       '',
-      '动手之前，请先写回你的理解，等我确认后再修改：',
-      ...(o.mcpUrl
+      ...(direct
         ? [
-            '- 如果已连接 Aulve 的 MCP 服务：用 aulve_write_interpretation 写回。summary 用几句话说要改什么、保留什么；不确定的写进 questions，自行决定的默认做法写进 assumptions，步骤写进 plan，涉及具体时间的写进 elements（带帧地址，会画在时间轴上）。然后用 aulve_get_interpretation_feedback 读取我的确认、回答或修改意见（可以用 wait_seconds 等待）。',
-            `- 没有连接时：把理解写进 ${interp}，格式是 ${fileShape}，和 MCP 写入效果相同。${fileNote}`,
+            '这是小改动，不用等我确认，可以直接修改。改完后在对话里用几句话说明改了什么、哪些没动。',
+            ...(o.mcpUrl ? [`- 用 Aulve 的工具改作品参数、新建作品或渲染时（aulve_set_params、aulve_create_piece、aulve_render），带上 brief: "${brief.id}"。`] : []),
           ]
         : [
-            `- 把理解写进 ${interp}，格式是 ${fileShape}。${fileNote}`,
+            '动手之前，请先写回你的理解，等我确认后再修改：',
+            ...(o.mcpUrl
+              ? [
+                  '- 如果已连接 Aulve 的 MCP 服务：用 aulve_write_interpretation 写回。summary 用几句话说要改什么、保留什么；不确定的写进 questions，自行决定的默认做法写进 assumptions，步骤写进 plan，涉及具体时间的写进 elements（带帧地址，会画在时间轴上）。然后用 aulve_get_interpretation_feedback 读取我的确认、回答或修改意见（可以用 wait_seconds 等待）。',
+                  `- 没有连接时：把理解写进 ${interp}，格式是 ${fileShape}，和 MCP 写入效果相同。${fileNote}`,
+                  `- 确认后用 Aulve 的工具改作品参数、新建作品或渲染时（aulve_set_params、aulve_create_piece、aulve_render），带上 brief: "${brief.id}"；确认之前这些工具会拒绝（E_NOT_CONFIRMED）。`,
+                ]
+              : [
+                  `- 把理解写进 ${interp}，格式是 ${fileShape}。${fileNote}`,
+                ]),
+            '- 也可以只在对话里用几句话复述你的理解：要改什么、保留什么、还有哪些不确定。',
           ]),
-      '- 也可以只在对话里用几句话复述你的理解：要改什么、保留什么、还有哪些不确定。',
     ].join('\n');
   }
   const fileNoteEn = `While Aulve is open it takes the file as a new revision (fills in frames, updates the status). Read the file again after writing it: once taken it has revision and written_at; if ${errorFile} appears, fix what it says and write again. My response goes into the feedback field of this file.`;
@@ -260,15 +288,23 @@ export function briefGuidance(brief: Brief, o: GuidanceOptions): string {
       : []),
     ...(o.mcpUrl ? [`- The Aulve MCP server is running (${o.mcpUrl}). If you are connected, aulve_get_brief reads the brief with the annotations it refers to, and aulve_get_selection reads what is selected in the app.`] : []),
     '',
-    'Before changing anything, write your understanding back and wait for my confirmation before making changes:',
-    ...(o.mcpUrl
+    ...(direct
       ? [
-          '- If you are connected to the Aulve MCP server: use aulve_write_interpretation. A few sentences in summary on what you will change and what you will keep; open points in questions, defaults you chose in assumptions, steps in plan, and anything tied to a time in elements (with frame addresses; they are drawn on the timeline). Then read my confirmation, answers or requested changes with aulve_get_interpretation_feedback (wait_seconds lets you wait).',
-          `- If you are not connected: write it to ${interp} as ${fileShapeEn}; it means the same as the MCP tool. ${fileNoteEn}`,
+          'This is a small change: no need to wait for my confirmation, you may make it now. Afterwards tell me in the chat in a few sentences what you changed and what you left alone.',
+          ...(o.mcpUrl ? [`- When you change a piece's parameters, make a piece or render with the Aulve tools (aulve_set_params, aulve_create_piece, aulve_render), pass brief: "${brief.id}".`] : []),
         ]
       : [
-          `- Write it to ${interp} as ${fileShapeEn}. ${fileNoteEn}`,
+          'Before changing anything, write your understanding back and wait for my confirmation before making changes:',
+          ...(o.mcpUrl
+            ? [
+                '- If you are connected to the Aulve MCP server: use aulve_write_interpretation. A few sentences in summary on what you will change and what you will keep; open points in questions, defaults you chose in assumptions, steps in plan, and anything tied to a time in elements (with frame addresses; they are drawn on the timeline). Then read my confirmation, answers or requested changes with aulve_get_interpretation_feedback (wait_seconds lets you wait).',
+                `- If you are not connected: write it to ${interp} as ${fileShapeEn}; it means the same as the MCP tool. ${fileNoteEn}`,
+                `- Once confirmed, pass brief: "${brief.id}" when you change a piece's parameters, make a piece or render with the Aulve tools (aulve_set_params, aulve_create_piece, aulve_render); before that they refuse (E_NOT_CONFIRMED).`,
+              ]
+            : [
+                `- Write it to ${interp} as ${fileShapeEn}. ${fileNoteEn}`,
+              ]),
+          '- Or just restate your understanding in the chat in a few sentences: what you will change, what you will keep, and what is unclear.',
         ]),
-    '- Or just restate your understanding in the chat in a few sentences: what you will change, what you will keep, and what is unclear.',
   ].join('\n');
 }

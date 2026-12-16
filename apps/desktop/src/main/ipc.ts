@@ -28,6 +28,7 @@ import { createProject, folderContents, openProject } from './project/project-st
 import type { SettingsStore } from './settings.js';
 import { builtinTemplatesDir } from './paths.js';
 import { createPiece, listBuiltinTemplates, listPieces, readPiece, setPieceParams } from './templates/piece-store.js';
+import { PieceHistory } from './templates/history.js';
 import type { RenderService } from './render/render-service.js';
 
 export interface AppContext {
@@ -46,6 +47,20 @@ export interface AppContext {
   diag?: Diagnostics | null;
   /** Where deleted things end up after .aulve/trash: the system recycle bin (unset: they stay in .aulve/trash). */
   sendToBin?: SendToBin;
+  /** Edit history of the open project's pieces (section 9.5); made when first needed. */
+  history?: PieceHistory | null;
+}
+
+/** The edit history of a project's pieces; a new step tells the window. */
+export function pieceHistory(ctx: AppContext, project: OpenProject): PieceHistory {
+  if (!ctx.history || ctx.history.projectDir !== project.dir) {
+    ctx.history = new PieceHistory(project.dir, {
+      onStep: (id) => {
+        if (ctx.currentProject?.dir === project.dir) ctx.window()?.webContents.send(IPC.piecesHistoryEvent, id);
+      },
+    });
+  }
+  return ctx.history;
 }
 
 /** Direct writes to interpretation files, as the activity history sees them (who wrote them is not known). */
@@ -80,6 +95,8 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
   ctx.renders?.cancelOthers(project?.dir ?? null);
   ctx.ui = { ...EMPTY_UI };
   ctx.diag?.project(project);
+  ctx.history?.dispose();
+  ctx.history = null;
   if (!project) return;
   // Interpretation files an agent wrote directly are taken in like MCP writes before the window hears of them.
   const syncInterp = (briefId: string | null) => {
@@ -109,6 +126,10 @@ export function setCurrentProject(ctx: AppContext, project: OpenProject | null):
       ctx.window()?.webContents.send(IPC.piecesChangedEvent, { id, kind });
       // A piece folder made or removed outside the app changes the file tree too.
       if (kind === 'files') notifyProjectChanged(ctx);
+      // A change made outside Aulve's own writes is a step of the piece's history.
+      const history = pieceHistory(ctx, project);
+      if (id) void history.observe(id).catch(() => undefined);
+      else void listPieces(project).then((all) => all.forEach((p) => void history.observe(p.id).catch(() => undefined)), () => undefined);
     },
   });
   // Files written while the app was closed.
@@ -184,6 +205,19 @@ export function mcpBackend(ctx: AppContext): McpBackend {
       briefs: () => ctx.window()?.webContents.send(IPC.briefsChangedEvent),
       interpretation: (briefId) => ctx.window()?.webContents.send(IPC.interpretationsChangedEvent, briefId),
       project: () => notifyProjectChanged(ctx),
+    },
+    pieces: {
+      builtinDir: () => builtinTemplatesDir(),
+      history: (project) => pieceHistory(ctx, project),
+      render: (project, pieceId, options, link, brief) => {
+        if (!ctx.renders) throw new AulveError('E_RENDER_FAILED', 'Rendering is not available here');
+        return ctx.renders.start(project, pieceId, options as RenderOptionsInput, 'agent', link, brief);
+      },
+      preview: (project, pieceId, frames, opts, signal) => {
+        if (!ctx.renders) throw new AulveError('E_RENDER_FAILED', 'Rendering is not available here');
+        return ctx.renders.preview(project, pieceId, frames, opts, signal);
+      },
+      changed: (id, kind) => ctx.window()?.webContents.send(IPC.piecesChangedEvent, { id, kind }),
     },
   };
 }
@@ -691,7 +725,12 @@ export function registerIpc(ctx: AppContext): void {
   handle(IPC.piecesGet, (_e, id: string) => asResult(() => readPiece(requireProject(ctx), String(id))));
   handle(IPC.piecesTemplates, () => listBuiltinTemplates(builtinTemplatesDir()));
   handle(IPC.piecesCreate, async (_e, template: string) => {
-    const result = await asResult(() => createPiece(requireProject(ctx), builtinTemplatesDir(), String(template)));
+    const result = await asResult(async () => {
+      const project = requireProject(ctx);
+      const piece = await createPiece(project, builtinTemplatesDir(), String(template));
+      await pieceHistory(ctx, project).created(piece.id, { by: 'person' });
+      return piece;
+    });
     if (result.ok) {
       piecesChanged(result.value.id, 'files');
       notifyProjectChanged(ctx);
@@ -700,9 +739,23 @@ export function registerIpc(ctx: AppContext): void {
     return result;
   });
   handle(IPC.piecesSetParams, async (_e, id: string, patch: PieceParamsPatch) => {
-    const result = await asResult(() => setPieceParams(requireProject(ctx), String(id), sanitizePatch(patch)));
+    const result = await asResult(async () => {
+      const project = requireProject(ctx);
+      return (await pieceHistory(ctx, project).change(String(id), { by: 'person' }, () => setPieceParams(project, String(id), sanitizePatch(patch)))).result;
+    });
     if (result.ok) {
       ctx.diag?.ui('piece.params', { piece: result.value.id }, { detail: { keys: [...Object.keys(patch?.values ?? {}), ...(patch?.reset ?? [])].slice(0, 20), format: patch?.format !== undefined, audio: patch?.audio !== undefined } });
+    }
+    return result;
+  });
+
+  handle(IPC.piecesHistory, (_e, id: string) => asResult(() => pieceHistory(ctx, requireProject(ctx)).list(String(id))));
+  handle(IPC.piecesHistoryDiff, (_e, id: string, a: number, b: number) => asResult(() => pieceHistory(ctx, requireProject(ctx)).diff(String(id), Number(a), Number(b))));
+  handle(IPC.piecesRestore, async (_e, id: string, n: number) => {
+    const result = await asResult(() => pieceHistory(ctx, requireProject(ctx)).restore(String(id), Number(n), { by: 'person' }));
+    if (result.ok) {
+      piecesChanged(String(id), 'files');
+      ctx.diag?.ui('piece.restore', { piece: String(id) }, { detail: { from: Number(n), step: result.value.n } });
     }
     return result;
   });

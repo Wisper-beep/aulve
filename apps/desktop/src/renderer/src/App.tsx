@@ -852,8 +852,9 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
             acceptance: editing.acceptance.join('\n'),
             analysis: editing.analysis.map((a) => a.file),
             pinned: editing.analysis,
+            skipConfirmation: editing.skip_confirmation === true,
           }
-        : { goal: 'replicate', sourceKey: sel ? 'selection' : 'whole', intent: '', focus: null, avoid: [], included: null, acceptance: '', analysis: null },
+        : { goal: 'replicate', sourceKey: sel ? 'selection' : 'whole', intent: '', focus: null, avoid: [], included: null, acceptance: '', analysis: null, skipConfirmation: false },
     });
   };
   const sendBrief = async (id: string): Promise<boolean> => {
@@ -1029,6 +1030,7 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
     activeBrief: activeBriefId,
     panel,
     playing,
+    pieceId: project ? pagePieceId : null,
   };
   const uiStateRef = useRef(uiState);
   uiStateRef.current = uiState;
@@ -1599,6 +1601,11 @@ function Workbench({ settings, onSettings }: { settings: Settings; onSettings: (
                     onFormat={(patch) => pieces.setFormat(pagePiece.id, patch)}
                     audio={pieces.audio(pagePiece)}
                     onAudio={(audio) => pieces.setAudio(pagePiece.id, audio)}
+                    history={{
+                      beforeRestore: () => pieces.flush(pagePiece.id),
+                      onRestored: (step) => setNotice({ intent: 'success', title: t('hist.restored', { n: String(step.from ?? ''), m: String(step.n) }) }),
+                      onError: (error) => setNotice(errorNotice(t, error)),
+                    }}
                   />
                 ) : panel === 'briefs' && activeBrief && pageTab !== `brief:${activeBrief.id}` ? (
                   renderBrief(activeBrief, false)

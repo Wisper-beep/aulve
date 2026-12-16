@@ -58,6 +58,7 @@ function fakes() {
   const drawn: number[] = [];
   const mixes: Array<Record<string, unknown>> = [];
   const checked: Array<{ path: string; alpha: boolean }> = [];
+  const stillSpecs: Array<{ frames: Array<{ frame: number; label: string }>; outDir: string; maxWidth: number }> = [];
   let mixLoudness = -14;
   let hold: { at: number; reached: () => void; gate: Promise<void> } | null = null;
   let open: () => void = () => undefined;
@@ -111,6 +112,20 @@ function fakes() {
         sound: hasSound ? { integrated: mixLoudness, truePeakDb: -1.2, startOffsetMs: 0, seconds: 3, videoSeconds: 3 } : null,
       };
     },
+    // Writes one file per still with the frame's bytes, and a sheet listing the labels.
+    async stills(args) {
+      const spec = JSON.parse(await readFile(args.spec, 'utf8')) as { frames: Array<{ raw: string; frame: number; label: string }>; outDir: string; maxWidth: number };
+      stillSpecs.push(spec);
+      const stills = [];
+      for (const fr of spec.frames) {
+        const file = join(spec.outDir, `f${fr.frame}.png`);
+        await writeFile(file, await readFile(fr.raw));
+        stills.push({ frame: fr.frame, file, width: spec.maxWidth, height: 270, tile: [0, 0, 1, 1] as [number, number, number, number] });
+      }
+      const sheet = join(spec.outDir, 'sheet.jpg');
+      await writeFile(sheet, spec.frames.map((x) => x.label).join(' '));
+      return { stills, sheet: { file: sheet, width: 100, height: 100 } };
+    },
   };
   const openFrames = async (req: CaptureRequest): Promise<FrameSource> => {
     opened.push(req);
@@ -128,7 +143,7 @@ function fakes() {
       async close() {},
     };
   };
-  return { encoder, openFrames, opened, drawn, holdAt, release, mixes, checked, quietMix: () => (mixLoudness = -30) };
+  return { encoder, openFrames, opened, drawn, holdAt, release, mixes, checked, stillSpecs, quietMix: () => (mixLoudness = -30) };
 }
 
 const framesIn = async (file: string) =>
@@ -166,6 +181,44 @@ describe('render service', () => {
     const done2 = await tasks.until(again.taskId, (t) => t.state === 'done');
     expect(done2.result!.files.video).toBe(join(project.dir, 'renders', 'starter-20261214-090507-f10-19.mov'));
     expect(await framesIn(done2.result!.files.video!)).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  });
+
+  it('records the brief an agent rendered for', async () => {
+    const tasks = taskList();
+    const f = fakes();
+    const service = new RenderService({ tasks, encoder: () => f.encoder, openFrames: f.openFrames, runtime: 'rt' });
+    const task = await service.start(project, 'starter', { range: { start: 0, end: 2 } }, 'agent', undefined, 'b-0003');
+    expect(task.meta).toMatchObject({ source: 'agent', brief: 'b-0003' });
+    const done = await tasks.until(task.taskId, (t) => t.state === 'done');
+    const record = JSON.parse(await readFile(done.result!.file, 'utf8')) as RenderRecord;
+    expect(record.brief).toBe('b-0003');
+  });
+
+  it('draws stills of chosen frames and a sheet, replacing the last preview', async () => {
+    const tasks = taskList();
+    const f = fakes();
+    const service = new RenderService({ tasks, encoder: () => f.encoder, openFrames: f.openFrames, runtime: 'rt' });
+    const dir = join(project.dir, 'renders', '.previews', 'starter');
+    const first = await service.preview(project, 'starter', [45, 0, 45, 89], { maxWidth: 320 }, new AbortController().signal);
+    expect(first.frames.map((x) => [x.frame, x.at])).toEqual([
+      [0, '00s00f'],
+      [45, '01s15f'],
+      [89, '02s29f'],
+    ]);
+    expect(f.opened.at(-1)).toMatchObject({ pieceId: 'starter', width: 1920, height: 1080, alpha: false });
+    expect(f.stillSpecs.at(-1)).toMatchObject({ maxWidth: 320, outDir: dir });
+    expect(await readFile(first.sheet.file, 'utf8')).toBe('00s00f 01s15f 02s29f');
+    expect(await readFile(join(dir, 'f45.png'), 'utf8')).toBe('45;');
+    expect((await readdir(dir)).sort()).toEqual(['f0.png', 'f45.png', 'f89.png', 'sheet.jpg']); // the raw frames are gone
+
+    await service.preview(project, 'starter', [10], {}, new AbortController().signal);
+    expect((await readdir(dir)).sort()).toEqual(['f10.png', 'sheet.jpg']);
+
+    const signal = new AbortController().signal;
+    await expect(service.preview(project, 'starter', [90], {}, signal)).rejects.toMatchObject({ code: 'E_PREVIEW_FRAMES' });
+    await expect(service.preview(project, 'starter', [], {}, signal)).rejects.toMatchObject({ code: 'E_PREVIEW_FRAMES' });
+    await expect(service.preview(project, 'starter', [...Array(25).keys()], {}, signal)).rejects.toMatchObject({ code: 'E_PREVIEW_FRAMES' });
+    await expect(service.preview(project, 'nope', [0], {}, signal)).rejects.toMatchObject({ code: 'E_PIECE_NOT_FOUND' });
   });
 
   it('goes on from the finished segments after a cancel, and starts over when the inputs change', async () => {

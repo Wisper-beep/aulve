@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { TimelineSpec } from '@aulve/core';
+import { type TimelineSpec, briefGate } from '@aulve/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { OpenProject } from '../src/shared/api.js';
 import { addAnnotation } from '../src/main/project/annotation-store.js';
@@ -169,6 +169,24 @@ describe('brief files edited outside Aulve', () => {
     }
     await syncBriefs(project);
     expect((await onDisk(b.id)).status).toBe('sent');
+  });
+
+  it('lets only the person mark a brief as not needing confirmation', async () => {
+    const b = await createBrief(project, { title: 't', goal: 'fix', sources: [{ media: 'm1', range: '0s' }] }, options);
+    await markBriefSent(project, b.id, options);
+    expect(briefGate(await getBrief(project, b.id))).toBe('not-confirmed');
+    // An agent rewriting the file cannot let itself through.
+    await edit(b.id, { skip_confirmation: true });
+    expect((await getBrief(project, b.id)).skip_confirmation).toBeUndefined();
+    await syncBriefs(project);
+    expect((await onDisk(b.id)).skip_confirmation).toBeUndefined();
+    // The person can, in the composer.
+    await updateBrief(project, b.id, { skip_confirmation: true }, options);
+    expect(briefGate(await getBrief(project, b.id))).toBeNull();
+    await edit(b.id, { skip_confirmation: false });
+    expect((await getBrief(project, b.id)).skip_confirmation).toBe(true);
+    await updateBrief(project, b.id, { status: 'done' }, options);
+    expect(briefGate(await getBrief(project, b.id))).toBe('done');
   });
 
   it('keeps a brief marked done when its file is rewritten', async () => {

@@ -153,6 +153,45 @@ export interface TemplateInfo {
   paramCount: number;
 }
 
+/** Who made a step of a piece's history: the person, an agent (MCP), a change seen in the files, Aulve itself (the state it first saw). */
+export type HistoryStepBy = 'person' | 'agent' | 'file' | 'aulve';
+/** The first state seen, the piece made, parameters changed, other files changed, a step restored. */
+export type HistoryStepKind = 'baseline' | 'create' | 'params' | 'files' | 'restore';
+
+/** One step of a piece's edit history (section 9.5). */
+export interface HistoryStepInfo {
+  n: number;
+  at: string;
+  by: HistoryStepBy;
+  /** The MCP client, for an agent's step. */
+  client?: string;
+  /** The brief the change was made for. */
+  brief?: string;
+  kind: HistoryStepKind;
+  /** The step a restore went back to. */
+  from?: number;
+  /** Against the step before: parameter values, format, sound, other files of the piece. */
+  changes: { values: string[]; format: boolean; audio: boolean; files: string[] };
+  /** Files the piece had at this step. */
+  files: number;
+}
+
+/** A line of a file's differences: unchanged, removed, added, or "…" between far apart changes. */
+export interface HistoryDiffLine {
+  op: ' ' | '-' | '+' | '@';
+  text: string;
+}
+
+/** Differences from step a to step b. A value absent on a side is the template's default there. */
+export interface HistoryDiff {
+  a: number;
+  b: number;
+  values: Array<{ key: string; before?: unknown; after?: unknown }>;
+  format: { before: unknown; after: unknown } | null;
+  audio: { before: unknown; after: unknown } | null;
+  files: Array<{ path: string; change: 'added' | 'removed' | 'changed'; lines?: HistoryDiffLine[]; binary?: boolean; tooLarge?: boolean }>;
+}
+
 /** Files of a piece changed outside the app: only params.json (`params`) or anything else (`files`). */
 export interface PieceChange {
   /** null when the platform did not say which piece. */
@@ -205,6 +244,8 @@ export interface UiState {
   activeBrief: string | null;
   panel: SidePanel | null;
   playing: boolean;
+  /** The piece open in a tab. */
+  pieceId?: string | null;
 }
 
 export type McpPhase = 'off' | 'starting' | 'listening' | 'error';
@@ -385,7 +426,7 @@ export interface AnalysisTask {
   /** Every parameter, defaults included. */
   params: Record<string, unknown>;
   /** Set by the app: project folder, media id, who started it. */
-  meta: { project?: string; media?: string; /** Renders: the piece. */ piece?: string; source?: 'app' | 'agent' };
+  meta: { project?: string; media?: string; /** Renders: the piece. */ piece?: string; source?: 'app' | 'agent'; /** Renders by an agent: the brief. */ brief?: string };
   state: AnalysisTaskState;
   progress: { fraction: number | null; message: string | null };
   /** Done straight from an earlier result with the same media content and parameters. */
@@ -661,6 +702,14 @@ export interface AulveApi {
     /** Start a render (a task in the task list, kind "render"). */
     render(id: string, options: RenderOptionsInput): Promise<Result<AnalysisTask>>;
     onChanged(listener: (change: PieceChange) => void): () => void;
+    /** The piece's edit history, oldest step first. */
+    history(id: string): Promise<Result<HistoryStepInfo[]>>;
+    /** Differences from step a to step b. */
+    historyDiff(id: string, a: number, b: number): Promise<Result<HistoryDiff>>;
+    /** Put the piece back as it was at step n (a new step itself). */
+    restore(id: string, n: number): Promise<Result<HistoryStepInfo>>;
+    /** A step was added to a piece's history. */
+    onHistory(listener: (id: string) => void): () => void;
   };
   /**
    * Deleting media, briefs, pieces, renders and project files. Plan first (what goes with it, what
@@ -743,6 +792,10 @@ export const IPC = {
   piecesCreate: 'pieces:create',
   piecesSetParams: 'pieces:set-params',
   piecesRender: 'pieces:render',
+  piecesHistory: 'pieces:history',
+  piecesHistoryDiff: 'pieces:history-diff',
+  piecesRestore: 'pieces:restore',
+  piecesHistoryEvent: 'pieces:history-changed',
   piecesChangedEvent: 'pieces:changed-event',
   deletionPlan: 'deletion:plan',
   deletionRun: 'deletion:run',

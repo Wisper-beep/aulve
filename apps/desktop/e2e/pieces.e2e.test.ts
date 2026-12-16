@@ -165,4 +165,41 @@ ${e.stack ?? ''}`));
     await page.keyboard.press('End');
     await expectShown(59);
   });
+
+  it('keeps every change as a step that can be compared and restored', async () => {
+    await page.getByTestId('param-view-history').click();
+    await page.getByTestId('history').waitFor();
+    const steps = page.getByTestId('history-step');
+    await steps.first().waitFor();
+    const kinds = await steps.evaluateAll((els) => els.map((e) => [Number(e.getAttribute('data-n')), e.getAttribute('data-by'), e.getAttribute('data-kind')]));
+    expect(kinds[0]).toEqual([kinds.length, 'person', 'params']); // newest first: the format change
+    expect(kinds.at(-1)).toEqual([1, 'person', 'create']);
+    expect(kinds.some(([, by, kind]) => by === 'file' && kind === 'files')).toBe(true); // the page edited outside Aulve
+
+    // Back to the piece as it was made: values, format and the page all return.
+    await page.locator('[data-testid="history-step"][data-n="1"]').click();
+    await page.getByTestId('history-restore').click();
+    await waitFor('values restored', () => paramsFile('starter'), (p) => Object.keys(p.values).length === 0 && p.format === undefined);
+    await waitFor('page restored', async () => ((await pieceFrame('starter')).evaluate("document.getElementById('added')?.textContent ?? null") as Promise<string | null>).catch(() => 'x'), (v) => v === null);
+    const newest = steps.first();
+    await waitFor('restore step', () => newest.getAttribute('data-kind'), (k) => k === 'restore');
+    const n = Number(await newest.getAttribute('data-n'));
+    expect(n).toBe(kinds.length + 1);
+    // It is selected, compared with the step before it: the page's line and the bad value went back.
+    const diff = page.getByTestId('history-diff');
+    await page.locator('[data-testid="history-file"][data-path="index.html"][data-change="changed"]').waitFor();
+    expect(await diff.locator('[data-testid="history-value"][data-key="size"]').count()).toBe(1);
+    expect(await diff.locator('[data-testid="history-value"][data-key="@format"]').count()).toBe(1);
+    await page.screenshot({ path: shot('piece-history') });
+
+    // Compared with step 1 itself (Ctrl+click): nothing differs.
+    await page.locator('[data-testid="history-step"][data-n="1"]').click({ modifiers: ['Control'] });
+    await waitFor('compared with step 1', () => diff.getAttribute('data-a'), (a) => a === '1');
+    expect(await diff.getAttribute('data-b')).toBe(String(n));
+    expect(await diff.getByTestId('history-file').count()).toBe(0);
+    expect(await diff.getByTestId('history-value').count()).toBe(0);
+
+    await page.getByTestId('param-view-params').click();
+    await waitFor('default title back in the panel', () => page.getByTestId('param-title').inputValue(), (v) => v === 'Hello, Aulve');
+  });
 });

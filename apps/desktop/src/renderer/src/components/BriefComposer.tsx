@@ -85,6 +85,8 @@ export interface ComposerInit {
   analysis: string[] | null;
   /** The references of the brief being edited. */
   pinned?: AnalysisRef[];
+  /** A small change: the agent need not wait for a confirmed interpretation. */
+  skipConfirmation: boolean;
 }
 
 export interface BriefComposerProps {
@@ -110,6 +112,7 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
   const [avoid, setAvoid] = useState<string[]>(init.avoid);
   const [included, setIncluded] = useState<string[] | null>(init.included);
   const [acceptance, setAcceptance] = useState(init.acceptance);
+  const [skipConfirmation, setSkipConfirmation] = useState(init.skipConfirmation);
   const [picked, setPicked] = useState<string[] | null>(init.analysis);
   const [results, setResults] = useState<AnalysisResultInfo[]>([]);
   const [busy, setBusy] = useState(false);
@@ -206,6 +209,7 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
         .split('\n')
         .map((l) => l.trim())
         .filter(Boolean),
+      ...((skipConfirmation || init.skipConfirmation) && { skip_confirmation: skipConfirmation }),
     };
     setBusy(true);
     try {
@@ -377,6 +381,9 @@ export function BriefComposer({ init, sources, onCancel, onSubmit }: BriefCompos
             </Field>
             <Field label={t('brief.field.acceptance')}>
               <Textarea value={acceptance} resize="vertical" rows={2} onChange={(_e, d) => setAcceptance(d.value)} textarea={{ 'data-testid': 'brief-acceptance' } as Record<string, string>} />
+            </Field>
+            <Field hint={t('brief.skipConfirmationHint')}>
+              <Checkbox checked={skipConfirmation} onChange={(_e, d) => setSkipConfirmation(d.checked === true)} label={t('brief.skipConfirmation')} data-testid="brief-skip-confirmation" />
             </Field>
           </DialogContent>
           <DialogActions>

@@ -12,6 +12,8 @@ export const RENDERS_DIR = 'renders';
 export const RENDER_PARTS_DIR = '.parts';
 /** Analyses of finished renders (the sync report): renders/.checks/<file name>/. */
 export const RENDER_CHECKS_DIR = '.checks';
+/** renders/.previews/<piece>/: the stills and sheet of the latest aulve_render_preview. */
+export const RENDER_PREVIEWS_DIR = '.previews';
 export const RENDER_SCHEMA_ID = 'aulve.render/1';
 export const RENDER_RECORD_SUFFIX = '.render.json';
 
@@ -51,6 +53,8 @@ export interface RenderRecord {
   /** The video, relative to the project folder. */
   file: string;
   piece: string;
+  /** The brief an agent rendered it for (aulve_render). */
+  brief?: string;
   template?: string;
   templateVersion?: string;
   format: { width: number; height: number; fps: string; durationInFrames: number };

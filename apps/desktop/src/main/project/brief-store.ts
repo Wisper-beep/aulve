@@ -6,7 +6,7 @@
  *
  * Status moves only through Aulve: a person's actions (canChangeBriefStatus)
  * and the interpretation flow. Aulve keeps a copy of every brief it writes in
- * `.aulve/briefs/`; reads take `status` and `sent_at` from that copy, so an edit
+ * `.aulve/briefs/`; reads take `status`, `sent_at` and `skip_confirmation` from that copy, so an edit
  * made to them in the file outside Aulve (an agent rewriting the brief, say)
  * changes nothing, and syncBriefs puts them back in the file. Other edits are
  * kept, and a file without a copy (a fresh clone, an older project, a brief an
@@ -86,8 +86,12 @@ const sameOwnedFields = (a: Brief, b: Brief) => BRIEF_OWNED_FIELDS.every((k) => 
 /** The brief as Aulve sees it: the file, with the fields only Aulve changes taken from its copy. */
 function withOwnedFields(file: Brief, copy: Brief | null): Brief {
   if (!copy || copy.id !== file.id || sameOwnedFields(file, copy)) return file;
-  const { sent_at: _sentAt, ...rest } = file;
-  return { ...rest, status: copy.status, ...(copy.sent_at !== undefined && { sent_at: copy.sent_at }) };
+  const out: Record<string, unknown> = { ...file };
+  for (const k of BRIEF_OWNED_FIELDS) {
+    if (copy[k] === undefined) delete out[k];
+    else out[k] = copy[k];
+  }
+  return out as Brief;
 }
 
 async function readBrief(project: OpenProject, file: string): Promise<Brief | null> {

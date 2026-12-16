@@ -12,7 +12,7 @@ Aulve 是一个和 AI agent 一起做视频、改视频的桌面工作台。不�
 
 不接 AI 也能用：逐帧准确的播放器、标注和分析工具（切点、运动、节拍、卡点、联系表、对比、追踪）都可以单独使用。
 
-> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）正在做：模板的实时预览和参数面板已经能用，也能渲染成 MP4（H.264、AV1）、WebM（VP9）或 ProRes，ProRes 4444 和 WebM 可以带透明背景。作品可以配多条声音（来自项目媒体），渲染时混在一起，默认把响度统一到 −14 LUFS；每次渲染完都会自动检查成品（黑场、响度、声音起点、卡点报告）。接下来要做内置模板。版本号是 0.0.x 期间，文件格式可能还会变。
+> **状态：早期开发。** 下面写到的功能都已实现，测试在 CI 的 Windows、macOS、Linux 上都通过，但日常使用目前只在 Windows 11 上。还没有安装包和发行版，需要从源码构建（见下文）。模板与渲染（M3）正在做：模板的实时预览和参数面板已经能用，也能渲染成 MP4（H.264、AV1）、WebM（VP9）或 ProRes，ProRes 4444 和 WebM 可以带透明背景。作品可以配多条声音（来自项目媒体），渲染时混在一起，默认把响度统一到 −14 LUFS；每次渲染完都会自动检查成品（黑场、响度、声音起点、卡点报告）。作品的每次修改都留在历史里，agent 也能通过 MCP 新建、修改、预览和渲染作品。接下来要做内置模板。版本号是 0.0.x 期间，文件格式可能还会变。
 
 ## 工作方式
 
@@ -103,7 +103,7 @@ npm run package:dir                  # 输出到 apps/desktop/release/<平台>-u
 
 **和 agent 协作**：在 Aulve 里发送需求包，把复制好的引导文字粘贴到 agent 的对话里。agent 读取需求包（`aulve_get_active_brief`），按需查看画面和分析结果，写回理解（`aulve_write_interpretation`）。你在 Aulve 里核对；agent 用 `aulve_get_interpretation_feedback` 读取你的回复。
 
-服务提供 24 个工具：
+服务提供 30 个工具：
 
 | 分组 | 工具 |
 |---|---|
@@ -111,6 +111,9 @@ npm run package:dir                  # 输出到 apps/desktop/release/<平台>-u
 | 需求包 | `aulve_list_briefs`、`aulve_get_active_brief`、`aulve_get_brief`、`aulve_write_interpretation`、`aulve_get_interpretation_feedback` |
 | 标注 | `aulve_list_annotations`、`aulve_add_annotation`、`aulve_link_annotations` |
 | 分析 | `aulve_scan`、`aulve_audio`、`aulve_sync_report`、`aulve_frames`、`aulve_compare`、`aulve_track`、`aulve_edit_style`、`aulve_list_analysis`、`aulve_task_status`、`aulve_cancel_task` |
+| 作品（模板） | `aulve_list_templates`、`aulve_get_template_schema`、`aulve_create_piece`、`aulve_set_params`、`aulve_render_preview`、`aulve_render` |
+
+新建作品、改参数和渲染，要等你确认了 agent 对需求包的理解才能做（之前会返回 `E_NOT_CONFIRMED`）；如果你发送需求包时勾了「小改动，不用确认」，发出后就能做。预览几帧不需要确认。作品的每一次修改，不管是你改的、agent 改的还是直接改了文件，都会记成历史里的一步（参数面板的「历史」页），可以比较任意两步，也可以恢复到其中一步。
 
 **不用 MCP 也行。** 项目就是一个普通文件夹。只能读写文件的 agent 读 `briefs/*.brief.json`，写 `interpretations/<编号>.interp.json`；Aulve 会检查这个文件，照样显示出来。确认理解、标记完成只能由你在 Aulve 里操作。
 

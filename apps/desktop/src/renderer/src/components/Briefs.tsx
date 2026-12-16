@@ -205,6 +205,11 @@ export function BriefView({
       <div className={styles.itemTop}>
         <Subtitle2 className={styles.mono}>{brief.id}</Subtitle2>
         <StatusBadge status={brief.status} />
+        {brief.skip_confirmation && (
+          <Badge appearance="outline" color="informative" size="small" data-testid="brief-skip-badge">
+            {t('brief.skipConfirmationBadge')}
+          </Badge>
+        )}
         <span className={styles.grow} />
         {onOpenTab && (
           <Tooltip content={t('brief.openTab')} relationship="label">

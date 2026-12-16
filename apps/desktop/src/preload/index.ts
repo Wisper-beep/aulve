@@ -126,6 +126,14 @@ const api: AulveApi = {
       ipcRenderer.on(IPC.piecesChangedEvent, handler);
       return () => ipcRenderer.removeListener(IPC.piecesChangedEvent, handler);
     },
+    history: (id) => ipcRenderer.invoke(IPC.piecesHistory, id),
+    historyDiff: (id, a, b) => ipcRenderer.invoke(IPC.piecesHistoryDiff, id, a, b),
+    restore: (id, n) => ipcRenderer.invoke(IPC.piecesRestore, id, n),
+    onHistory: (listener) => {
+      const handler = (_e: Electron.IpcRendererEvent, id: string) => listener(id);
+      ipcRenderer.on(IPC.piecesHistoryEvent, handler);
+      return () => ipcRenderer.removeListener(IPC.piecesHistoryEvent, handler);
+    },
   },
   deletion: {
     plan: (target) => ipcRenderer.invoke(IPC.deletionPlan, target),

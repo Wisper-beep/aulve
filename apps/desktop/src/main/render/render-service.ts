@@ -15,7 +15,7 @@
  * Plain Node (no Electron imports) so it can be tested with fakes.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join, relative, sep } from 'node:path';
 import {
   AulveError,
@@ -24,6 +24,7 @@ import {
   RENDER_CHECKS_DIR,
   RENDER_EXTENSIONS,
   RENDER_PARTS_DIR,
+  RENDER_PREVIEWS_DIR,
   RENDER_RECORD_SUFFIX,
   RENDER_SCHEMA_ID,
   RENDERS_DIR,
@@ -34,6 +35,7 @@ import {
   type RenderChecks,
   type RenderRecord,
   RENDER_STAGES,
+  formatFrame,
   parseFps,
   renderWarnings,
 } from '@aulve/core';
@@ -93,6 +95,28 @@ export interface Encoder {
   /** Mix the sounds of `spec` (a JSON file) and mux them with `video` into `out`. */
   mix(args: { spec: string; video: string; out: string }, signal: AbortSignal): Promise<MixReport>;
   check(args: { path: string; alpha: boolean }, signal: AbortSignal): Promise<CheckReport>;
+  /** Stills and a labelled sheet of raw frames (`spec`: a JSON file, engine stills.py). */
+  stills(args: { spec: string }, signal: AbortSignal): Promise<StillsReport>;
+}
+
+export interface StillsReport {
+  stills: Array<{ frame: number; file: string; width: number; height: number; tile: [number, number, number, number] }>;
+  sheet: { file: string; width: number; height: number };
+}
+
+/** At most this many frames in one preview. */
+export const MAX_PREVIEW_FRAMES = 24;
+
+export interface PreviewResult {
+  piece: string;
+  /** The frames shown, with their addresses on the piece's timeline. */
+  frames: Array<{ frame: number; at: string; file: string }>;
+  /** The labelled contact sheet (JPEG), absolute path. */
+  sheet: { file: string; width: number; height: number };
+  /** The size the piece is drawn at, and the stills' size. */
+  format: { width: number; height: number };
+  still: { width: number; height: number };
+  ms: number;
 }
 
 /** What the renders need from the task list (AnalysisTasks). */
@@ -129,6 +153,8 @@ interface Job {
   piece: PieceView;
   options: RenderOptions;
   controller: AbortController;
+  /** The brief an agent rendered it for. */
+  brief?: string;
 }
 
 const cancelled = () => new AulveError('E_CANCELLED', 'The render was cancelled', 'Start it again to go on: finished segments are kept.');
@@ -137,11 +163,12 @@ export class RenderService {
   private readonly queue: Job[] = [];
   private running: Job | null = null;
   private counter = 0;
+  private readonly previews = new Map<string, Promise<unknown>>();
 
   constructor(private readonly deps: RenderDeps) {}
 
   /** Queue a render of a piece; the task is returned at once and runs in turn. */
-  async start(project: OpenProject, pieceId: string, input: RenderOptionsInput, source: 'app' | 'agent', link?: TaskLink): Promise<AnalysisTask> {
+  async start(project: OpenProject, pieceId: string, input: RenderOptionsInput, source: 'app' | 'agent', link?: TaskLink, brief?: string): Promise<AnalysisTask> {
     const parsed = RenderOptionsSchema.safeParse(input ?? {});
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
@@ -160,7 +187,7 @@ export class RenderService {
       kind: 'render',
       title: 'Render',
       params: { piece: pieceId, ...options },
-      meta: { project: project.dir, piece: pieceId, source },
+      meta: { project: project.dir, piece: pieceId, source, ...(brief !== undefined && { brief }) },
       state: 'queued',
       progress: { fraction: null, message: null },
       cached: false,
@@ -168,11 +195,74 @@ export class RenderService {
       startedAt: null,
       finishedAt: null,
     };
-    const job: Job = { task, project, piece, options, controller: new AbortController() };
+    const job: Job = { task, project, piece, options, controller: new AbortController(), ...(brief !== undefined && { brief }) };
     this.queue.push(job);
     this.deps.tasks.addLocal(task, () => this.cancel(job), link);
     void this.pump();
     return task;
+  }
+
+  /**
+   * Stills of chosen frames of a piece and a labelled sheet of them (aulve_render_preview), drawn by
+   * the same page and capture as a render, written to renders/.previews/<piece>/ (replacing the
+   * last preview of the piece). Nothing is encoded; previews of one piece run one at a time.
+   */
+  async preview(project: OpenProject, pieceId: string, frames: number[], opts: { maxWidth?: number }, signal: AbortSignal): Promise<PreviewResult> {
+    const piece = await requirePiece(project, pieceId);
+    const format = piece.format!;
+    const wanted = [...new Set(frames)].sort((a, b) => a - b);
+    if (wanted.length === 0) throw new AulveError('E_PREVIEW_FRAMES', 'No frames to show', 'Give frames, or a range and a step.');
+    if (wanted.length > MAX_PREVIEW_FRAMES) throw new AulveError('E_PREVIEW_FRAMES', `${wanted.length} frames; a preview shows at most ${MAX_PREVIEW_FRAMES}`, 'Use a larger step or fewer frames.');
+    const bad = wanted.find((f) => !Number.isSafeInteger(f) || f < 0 || f >= format.durationInFrames);
+    if (bad !== undefined) throw new AulveError('E_PREVIEW_FRAMES', `Frame ${bad} is not in the piece (0..${format.durationInFrames - 1})`);
+    const fps = parseFps(format.fps)!;
+    const timeline = { kind: 'cfr' as const, fps, frameCount: format.durationInFrames };
+    const run = async (): Promise<PreviewResult> => {
+      const started = Date.now();
+      const dir = join(project.dir, RENDERS_DIR, RENDER_PREVIEWS_DIR, piece.id);
+      const rawDir = join(dir, '.raw');
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(rawDir, { recursive: true });
+      let source: FrameSource | null = null;
+      try {
+        source = await this.deps.openFrames(
+          { pieceId: piece.id, entry: piece.entry!, width: format.width, height: format.height, fps, durationInFrames: format.durationInFrames, values: (piece.values ?? {}) as BridgeParams, alpha: false },
+          signal,
+        );
+        const listed: Array<{ raw: string; frame: number; label: string; note: string }> = [];
+        for (const f of wanted) {
+          if (signal.aborted) throw new AulveError('E_CANCELLED', 'The preview was cancelled');
+          const raw = join(rawDir, `f${f}.bgra`);
+          await writeFile(raw, await source.frame(f));
+          listed.push({ raw, frame: f, label: formatFrame(timeline, f), note: `#${f}` });
+        }
+        await source.close();
+        source = null;
+        const spec = join(rawDir, 'spec.json');
+        await writeFile(spec, JSON.stringify({ width: format.width, height: format.height, frames: listed, outDir: dir, maxWidth: opts.maxWidth ?? 480 }));
+        const report = await this.deps.encoder().stills({ spec }, signal);
+        const first = report.stills[0]!;
+        return {
+          piece: piece.id,
+          frames: report.stills.map((s) => ({ frame: s.frame, at: formatFrame(timeline, s.frame), file: s.file })),
+          sheet: report.sheet,
+          format: { width: format.width, height: format.height },
+          still: { width: first.width, height: first.height },
+          ms: Date.now() - started,
+        };
+      } finally {
+        await source?.close().catch(() => undefined);
+        await rm(rawDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    };
+    const key = `${project.dir}\0${piece.id}`;
+    const next = (this.previews.get(key) ?? Promise.resolve()).catch(() => undefined).then(run);
+    this.previews.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (this.previews.get(key) === next) this.previews.delete(key);
+    }
   }
 
   /** A render of the piece is queued or running (it cannot be deleted meanwhile). */
@@ -330,6 +420,7 @@ export class RenderService {
         schema: RENDER_SCHEMA_ID,
         file: toPosix(relative(project.dir, out)),
         piece: piece.id,
+        ...(job.brief !== undefined && { brief: job.brief }),
         ...(piece.template !== undefined && { template: piece.template }),
         format: { width: format.width, height: format.height, fps: format.fps, durationInFrames: format.durationInFrames },
         values: piece.values ?? {},

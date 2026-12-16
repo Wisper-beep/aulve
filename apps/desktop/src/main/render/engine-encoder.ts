@@ -6,7 +6,7 @@
  */
 import type { ChildProcess } from 'node:child_process';
 import { AulveError } from '@aulve/core';
-import type { CheckReport, Encoder, MixReport, SegmentWriter } from './render-service.js';
+import type { CheckReport, Encoder, MixReport, SegmentWriter, StillsReport } from './render-service.js';
 
 export type SpawnTool = (args: string[], opts: { stdin: boolean }) => ChildProcess;
 
@@ -118,6 +118,9 @@ export function engineEncoder(spawnTool: SpawnTool, log?: (line: string) => void
     },
     async check(args, signal) {
       return (await runTool(['check', '--path', args.path, ...(args.alpha ? ['--alpha'] : [])], 'Checking the render', signal)) as unknown as CheckReport;
+    },
+    async stills(args, signal) {
+      return (await runTool(['stills', '--spec', args.spec], 'Making the preview', signal)) as unknown as StillsReport;
     },
   };
 

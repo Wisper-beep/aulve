@@ -1,7 +1,7 @@
 /** The window's view state as the main process keeps it (for MCP). Plain Node. */
 import type { UiState } from '../shared/api.js';
 
-export const EMPTY_UI: UiState = { mediaId: null, frame: null, selection: null, selectedAnnotation: null, activeBrief: null, panel: null, playing: false };
+export const EMPTY_UI: UiState = { mediaId: null, frame: null, selection: null, selectedAnnotation: null, activeBrief: null, panel: null, playing: false, pieceId: null };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 && v.length < 200 ? v : null);
 const int = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
@@ -20,5 +20,6 @@ export function sanitizeUiState(raw: unknown): UiState {
     activeBrief: str(r.activeBrief),
     panel: r.panel === 'media' || r.panel === 'annotations' || r.panel === 'briefs' || r.panel === 'pieces' ? r.panel : null,
     playing: r.playing === true,
+    pieceId: str(r.pieceId),
   };
 }

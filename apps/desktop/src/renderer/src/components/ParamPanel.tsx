@@ -12,6 +12,8 @@ import {
   Slider,
   Subtitle2,
   Switch,
+  Tab,
+  TabList,
   Textarea,
   Tooltip,
   makeStyles,
@@ -25,6 +27,7 @@ import type { MediaItem, PieceView } from '../../../shared/api';
 import { hasMessage, useI18n } from '../i18n';
 import { useShellStyles } from '../styles';
 import { AudioSection } from './AudioSection';
+import { PieceHistory, type PieceHistoryProps } from './PieceHistory';
 
 const useStyles = makeStyles({
   head: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXXS, minWidth: 0 },
@@ -65,10 +68,13 @@ export interface ParamPanelProps {
   /** The piece's sounds (an edit not written yet, or its own). */
   audio?: PieceAudio | undefined;
   onAudio?: (audio: PieceAudio) => void;
+  /** The edit history, under "History" (absent: parameters only). */
+  history?: Omit<PieceHistoryProps, 'piece'>;
 }
 
-export function ParamPanel({ piece, values, media, onValue, onReset, onFormat, audio, onAudio }: ParamPanelProps) {
+export function ParamPanel({ piece, values, media, onValue, onReset, onFormat, audio, onAudio, history }: ParamPanelProps) {
   const styles = useStyles();
+  const [view, setView] = useState<'params' | 'history'>('params');
   const shell = useShellStyles();
   const { t, language } = useI18n();
   const params = piece.params ?? [];
@@ -97,6 +103,24 @@ export function ParamPanel({ piece, values, media, onValue, onReset, onFormat, a
         </span>
         {piece.description && <Caption1 className={styles.desc}>{localize(piece.description, language)}</Caption1>}
       </div>
+      {history && (
+        <TabList size="small" selectedValue={view} onTabSelect={(_e, d) => setView(d.value as 'params' | 'history')} data-testid="param-view">
+          <Tab value="params" data-testid="param-view-params">
+            {t('params.tab.params')}
+          </Tab>
+          <Tab value="history" data-testid="param-view-history">
+            {t('params.tab.history')}
+          </Tab>
+        </TabList>
+      )}
+      {history && view === 'history' ? <PieceHistory piece={piece} {...history} /> : paramsBody()}
+    </section>
+  );
+
+  /** Called, not rendered as a component, so the controls keep their state and focus. */
+  function paramsBody() {
+    return (
+      <>
       {piece.issues.length > 0 && (
         <div className={styles.issues} data-testid="param-issues">
           <Warning16Regular />
@@ -113,8 +137,9 @@ export function ParamPanel({ piece, values, media, onValue, onReset, onFormat, a
       ))}
       {piece.format && onAudio && <AudioSection audio={audio} format={piece.format} media={media} onAudio={onAudio} />}
       {piece.format && <FormatSection format={piece.format} onFormat={onFormat} />}
-    </section>
-  );
+      </>
+    );
+  }
 }
 
 function ParamRow({ def, value, media, onValue, onReset }: { def: ParamDef; value: ParamValue; media: MediaItem[]; onValue: ParamPanelProps['onValue']; onReset: ParamPanelProps['onReset'] }) {

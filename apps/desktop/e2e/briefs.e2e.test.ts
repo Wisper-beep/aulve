@@ -118,6 +118,20 @@ describe.skipIf(!canRunE2e)('brief e2e (needs uv and a build)', () => {
     expect(b.status).toBe('sent');
     expect(b.keep).toEqual(['a-0002']);
     expect(b.updated_at).toBeDefined();
+    expect(b.skip_confirmation).toBeUndefined();
+
+    // Marked as a small change: an agent may act on it without waiting for a confirmation; and back.
+    await page.getByTestId('brief-edit').click();
+    await page.getByTestId('brief-skip-confirmation').click();
+    await page.getByTestId('brief-save-draft').click();
+    expect((await waitBrief('b-0001', (x) => x.skip_confirmation === true, 'marked as not needing confirmation')).status).toBe('sent');
+    await page.getByTestId('brief-view').getByTestId('brief-skip-badge').waitFor();
+    await page.getByTestId('brief-edit').click();
+    expect(await page.getByTestId('brief-skip-confirmation').isChecked()).toBe(true);
+    await page.getByTestId('brief-skip-confirmation').click();
+    await page.getByTestId('brief-save-draft').click();
+    await waitBrief('b-0001', (x) => x.skip_confirmation === false, 'needs confirmation again');
+    await page.getByTestId('brief-view').getByTestId('brief-skip-badge').waitFor({ state: 'detached' });
   });
 
   it('saves a draft for the whole media from the toolbar', async () => {

@@ -103,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     mixer.add_argument("--spec", required=True, help="JSON file: tracks, pieceSeconds, window, loudness")
     mixer.add_argument("--video", required=True, help="the rendered video without sound")
     mixer.add_argument("--out", required=True)
+    stills = sub.add_parser("stills", help="write stills of a piece and a contact sheet of them (prints JSON lines)")
+    stills.add_argument("--spec", required=True, help="JSON file: width, height, frames [{raw, frame, label}], outDir")
     checker = sub.add_parser("check", help="check a finished render: black or empty frames, loudness, sound start")
     checker.add_argument("--path", required=True)
     checker.add_argument("--alpha", action="store_true", help="the render has a transparent background")
@@ -143,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
         from .mix import cli_mix
 
         return cli_mix(args, lambda line: print(line, flush=True))
+    if args.command == "stills":
+        from .stills import cli_stills
+
+        return cli_stills(args, lambda line: print(line, flush=True))
     if args.command == "check":
         from .mix import cli_check
 

@@ -5,7 +5,8 @@
  * Plain Node: app state comes from the backend, so the tools are tested
  * without Electron.
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -20,6 +21,7 @@ import {
   type Timeline,
   type TimelineSpec,
   backLinks,
+  briefGate,
   briefGuidance,
   createTimeline,
   formatFrame,
@@ -27,18 +29,22 @@ import {
   frameEndSeconds,
   frameSeconds,
   isAulveError,
+  localize,
   resolveAddress,
   resolveAnnotationAt,
   resolveLinks,
 } from '@aulve/core';
 import { z } from 'zod';
-import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, SyncEvent, UiState } from '../../shared/api.js';
+import type { AnalysisTask, ImportMode, ImportReport, Language, MediaItem, OpenProject, PieceParamsPatch, PieceView, SyncEvent, UiState } from '../../shared/api.js';
 import { analysisResourceFile, currentFileOf, listAnalysisResults, refStatus } from '../analysis/catalog.js';
 import type { MarkerTable } from '../analysis/results.js';
 import type { AnalysisTasks } from '../analysis/tasks.js';
 import { addAnnotation, listAnnotations, updateAnnotation } from '../project/annotation-store.js';
 import { briefPath, briefRelativePath, getBrief, listBriefs } from '../project/brief-store.js';
 import { type InterpretationStoreOptions, getInterpretation, interpretationPath, writeInterpretation } from '../project/interpretation-store.js';
+import { MAX_PREVIEW_FRAMES, type PreviewResult } from '../render/render-service.js';
+import type { PieceHistory } from '../templates/history.js';
+import { createPiece, listBuiltinTemplates, listPieces, requirePiece, setPieceParams } from '../templates/piece-store.js';
 
 /** What the tools need from the app. */
 export interface McpBackend {
@@ -63,6 +69,18 @@ export interface McpBackend {
   markers(project: OpenProject, mediaId: string): Promise<MarkerTable | undefined>;
   /** Tell the window that files changed (the file watcher also notices, but later). */
   changed: { annotations(mediaId: string): void; briefs(): void; interpretation(briefId: string): void; project(): void };
+  /** Pieces (M3, section 9): left out where templates are not available. */
+  pieces?: PiecesBackend;
+}
+
+export interface PiecesBackend {
+  /** The built-in templates' folder. */
+  builtinDir(): string;
+  history(project: OpenProject): PieceHistory;
+  render(project: OpenProject, pieceId: string, options: Record<string, unknown>, link: { request: string | number; client?: { name: string; version?: string } }, brief: string): Promise<AnalysisTask>;
+  preview(project: OpenProject, pieceId: string, frames: number[], opts: { maxWidth?: number }, signal: AbortSignal): Promise<PreviewResult>;
+  /** Tell the window a piece changed: its values ('params') or its files. */
+  changed(id: string | null, kind: 'params' | 'files'): void;
 }
 
 export const SERVER_INSTRUCTIONS = [
@@ -81,6 +99,8 @@ export const SERVER_INSTRUCTIONS = [
   'aulve_compare compares an original with its replica (matched by time): where and when they differ, with pictures side by side.',
   'aulve_frames returns pictures to look at: a contact sheet labelled with frame addresses (frames picked where the picture changes), an onion view of a movement, or a heat map of where the picture changes. The numbers come with them; read those first.',
   'aulve_list_analysis lists the results that already exist (one line each, with the file and its aulve://analysis/... resource). The "analysis" list of a brief attaches the results that existed when it was sent: read the summary first, the file or resource only for detail.',
+  'Pieces are template folders (templates/<piece>/) the person previews and renders in Aulve: aulve_list_templates and aulve_get_template_schema describe them, and aulve_render_preview shows chosen frames as a contact sheet.',
+  'aulve_create_piece, aulve_set_params and aulve_render take the brief the work is for and are refused (E_NOT_CONFIRMED) until the person has confirmed your interpretation of it, unless they sent the brief marked as not needing confirmation. Every change to a piece, also one made by editing its files, is a step in its history, which the person can compare and restore.',
 ].join(' ');
 
 const FRAME_ADDRESSES = [
@@ -98,10 +118,12 @@ const LAYOUT = {
   'aulve.json': 'project manifest; media[] maps media ids (m1, m2, ...) to files',
   'media/': 'media copied into the project (linked media stay where they are)',
   'annotations/<media-id>.annotations.json': 'annotations of one media (schema aulve.annotations/1)',
-  'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status and sent_at belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
+  'briefs/<id>.brief.json': 'briefs (schema aulve.brief/1). status, sent_at and skip_confirmation belong to Aulve: the person and the interpretation tools move them, and editing them in the file is undone',
   'interpretations/<brief-id>.interp.json': 'your interpretation of a brief and the person\'s feedback (schema aulve.interp/1); write it with aulve_write_interpretation. Writing the file directly means the same (a new revision); if Aulve cannot take it, <brief-id>.interp.error.json says why',
   'analysis/<media-id>/<fingerprint>/': 'analysis results of one media (rebuildable, cached by content and parameters): probe.json, timeline.json, and one file per analysis request, <kind>[-<parameter hash>].v<version>[.<need><version>...].json (e.g. scan.v2.json, sync.v1.audio3.scan2.json), with the summary first, then the detail. A new version is a new file and the older one stays, so a brief keeps the results it was sent with; aulve_list_analysis names the current ones',
-  '.aulve/': 'app cache; do not edit',
+  'templates/<piece>/': "pieces: the template's page and its files (edit them to change how it draws), template.json (its parameters) and params.json (the values; aulve_set_params writes them)",
+  'renders/': 'rendered videos, each with <file>.render.json (values, options, brief, checks); renders/.previews/<piece>/ holds the stills of the latest aulve_render_preview',
+  '.aulve/': "app cache and the pieces' edit history; do not edit",
 };
 
 const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
@@ -1200,7 +1222,310 @@ export function createAulveMcpServer(b: McpBackend): McpServer {
       }),
   );
 
+  // Pieces (M3, docs/01-DESIGN.md section 9): template folders the person and agents both edit.
+  const requirePieces = (): PiecesBackend => {
+    if (!b.pieces) throw new AulveError('E_NOT_AVAILABLE', 'Pieces are not available in this Aulve');
+    return b.pieces;
+  };
+  /** The brief a change is made for: sent and confirmed, or marked by the person as not needing confirmation. */
+  const gate = async (p: OpenProject, briefId: string, what: string): Promise<Brief> => {
+    const brief = await getBrief(p, briefId);
+    const block = briefGate(brief);
+    if (block === 'draft') throw new AulveError('E_NOT_CONFIRMED', `Brief ${brief.id} is a draft: the person has not sent it`, 'Work on a brief the person has sent; aulve_get_active_brief finds it.');
+    if (block === 'done') throw new AulveError('E_NOT_CONFIRMED', `Brief ${brief.id} is done`, 'Ask the person to reopen it in Aulve, or to send a new brief for more changes.');
+    if (block === 'not-confirmed') {
+      throw new AulveError(
+        'E_NOT_CONFIRMED',
+        `Brief ${brief.id} is ${brief.status}: ${what} waits until the person confirms your interpretation`,
+        'Write your understanding with aulve_write_interpretation, then wait for aulve_get_interpretation_feedback to say "confirmed". aulve_render_preview works before that.',
+      );
+    }
+    return brief;
+  };
+  const agentSource = (brief: string) => {
+    const client = b.agentClient?.()?.name ?? b.agentName();
+    return { by: 'agent' as const, ...(client && { client }), brief };
+  };
+  const pieceTimeline = (piece: PieceView) => {
+    const f = piece.format!;
+    const fps = f.fps.includes('/') ? (f.fps.split('/').map(Number) as [number, number]) : ([Number(f.fps), 1] as [number, number]);
+    return createTimeline({ kind: 'cfr', fps, frameCount: f.durationInFrames });
+  };
+  const pieceSummary = (piece: PieceView) => ({
+    piece: piece.id,
+    path: piece.path,
+    ...(piece.template !== undefined && { template: piece.template }),
+    ...(piece.name && { name: localize(piece.name, b.language()) }),
+    ...(piece.format && { format: piece.format }),
+    ...(piece.issues.length > 0 && { issues: piece.issues }),
+    ...(piece.error && { error: `${piece.error.code}: ${piece.error.message}` }),
+  });
+  const stepView = (s: { n: number; at: string; by: string; client?: string; brief?: string; kind: string; from?: number; changes: { values: string[]; format: boolean; audio: boolean; files: string[] } }) => ({
+    step: s.n,
+    at: s.at,
+    by: s.client ? `${s.by} (${s.client})` : s.by,
+    ...(s.brief && { brief: s.brief }),
+    kind: s.kind,
+    ...(s.from !== undefined && { restored_from: s.from }),
+    changed: [...s.changes.values, ...(s.changes.format ? ['(format)'] : []), ...(s.changes.audio ? ['(audio)'] : []), ...s.changes.files],
+  });
+
+  server.registerTool(
+    'aulve_list_templates',
+    {
+      title: 'List templates and pieces',
+      description: [
+        'The built-in templates a piece can be made from (aulve_create_piece), and the project\'s pieces: template folders under templates/<piece>/ with their own copy of the template, params.json (the values) and their edit history.',
+        'Read a piece\'s parameters with aulve_get_template_schema.',
+      ].join(' '),
+      inputSchema: {},
+      annotations: READ,
+    },
+    () =>
+      run(async () => {
+        const pb = requirePieces();
+        const p = requireProject();
+        const lang = b.language();
+        const templates = (await listBuiltinTemplates(pb.builtinDir())).map((t) => ({
+          template: t.template,
+          name: localize(t.name, lang),
+          ...(t.description && { description: localize(t.description, lang) }),
+          format: t.format,
+          parameters: t.paramCount,
+        }));
+        const pieces = (await listPieces(p)).map(pieceSummary);
+        return { templates, pieces, ...(b.ui().pieceId && { open_in_app: b.ui().pieceId }) };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_get_template_schema',
+    {
+      title: 'Get a piece\'s or template\'s parameters',
+      description: [
+        'The parameters of a piece (or of a built-in template): each with its key, type, label, default, range or options; for a piece also its current values, format, sounds, files and latest history steps.',
+        'Change values with aulve_set_params. To change how the template draws, edit the files in its folder (the page and its scripts); the window reloads the preview, and the edit is a step in the piece\'s history.',
+      ].join(' '),
+      inputSchema: {
+        piece: z.string().optional().describe('Piece id (e.g. "starter"); defaults to the piece open in the app'),
+        template: z.string().optional().describe('A built-in template instead of a piece'),
+      },
+      annotations: READ,
+    },
+    ({ piece: pieceId, template }) =>
+      run(async () => {
+        const pb = requirePieces();
+        const p = requireProject();
+        const lang = b.language();
+        const describe = (defs: PieceView['params']) =>
+          (defs ?? []).map((d) => {
+            const { label, description, ...rest } = d as Record<string, unknown> & { label?: unknown; description?: unknown };
+            return { ...rest, ...(label !== undefined && { label: localize(label as never, lang) }), ...(description !== undefined && { description: localize(description as never, lang) }) };
+          });
+        if (template !== undefined) {
+          if (pieceId !== undefined) throw new AulveError('E_BAD_ARGUMENTS', 'Give piece or template, not both');
+          const info = (await listBuiltinTemplates(pb.builtinDir())).find((t) => t.template === template);
+          if (!info) throw new AulveError('E_TEMPLATE_NOT_FOUND', `No built-in template "${template}"`, 'aulve_list_templates lists them.');
+          const manifest = JSON.parse(await readFile(join(pb.builtinDir(), template, 'template.json'), 'utf8')) as { params?: PieceView['params'] };
+          return { template, name: localize(info.name, lang), format: info.format, params: describe(manifest.params) };
+        }
+        const id = pieceId ?? b.ui().pieceId ?? undefined;
+        if (!id) throw new AulveError('E_NO_PIECE', 'No piece was given and none is open in the app', 'Pass piece; aulve_list_templates lists them.');
+        const piece = await requirePiece(p, id);
+        const steps = await pb.history(p).list(id);
+        return {
+          ...pieceSummary(piece),
+          entry: piece.entry,
+          params: describe(piece.params),
+          values: piece.values,
+          audio: piece.audio,
+          files: await pieceFiles(p.dir, piece.path),
+          history: { steps: steps.length, latest: steps.slice(-5).reverse().map(stepView) },
+          frames: `0..${piece.format!.durationInFrames - 1}; addresses like 01s05f, #30 or 1.5s are on the piece's own timeline (${piece.format!.fps} fps)`,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_create_piece',
+    {
+      title: 'Make a piece from a template',
+      description: [
+        'Copy a built-in template into templates/<piece>/ as a new piece. For a brief the person has confirmed (or sent marked as not needing confirmation); otherwise E_NOT_CONFIRMED.',
+        'The piece opens in the person\'s app; its history starts with this step.',
+      ].join(' '),
+      inputSchema: {
+        template: z.string().describe('Built-in template, e.g. "starter"'),
+        brief: z.string().describe('The brief this is for, e.g. b-0001'),
+        piece: z.string().optional().describe('Id for the new piece (lower case letters, digits and "-"); defaults to the template\'s name, numbered'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ template, brief, piece: wanted }) =>
+      run(async () => {
+        const pb = requirePieces();
+        const p = requireProject();
+        await gate(p, brief, 'aulve_create_piece');
+        const piece = await createPiece(p, pb.builtinDir(), template, wanted);
+        const step = await pb.history(p).created(piece.id, agentSource(brief));
+        pb.changed(piece.id, 'files');
+        b.changed.project();
+        return { ...pieceSummary(piece), values: piece.values, ...(step && { step: step.n }), next: 'aulve_get_template_schema lists its parameters; aulve_set_params changes them; aulve_render_preview shows frames.' };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_set_params',
+    {
+      title: 'Set a piece\'s parameters',
+      description: [
+        'Change a piece\'s parameter values, format or sounds (params.json); the person\'s preview and panel update at once.',
+        'For a brief the person has confirmed (or sent marked as not needing confirmation); otherwise E_NOT_CONFIRMED. Each call is one step in the piece\'s history, which the person can compare and restore.',
+        'Values are checked against the parameters (aulve_get_template_schema): a wrong one rejects the whole call and nothing changes.',
+      ].join(' '),
+      inputSchema: {
+        piece: z.string().describe('Piece id'),
+        brief: z.string().describe('The brief this change is for, e.g. b-0001'),
+        values: z.record(z.string(), z.union([z.number(), z.boolean(), z.string(), z.null()])).optional().describe('Parameter values by key'),
+        reset: z.array(z.string()).optional().describe('Keys to set back to the template\'s default'),
+        format: z
+          .object({ width: z.number().int().optional(), height: z.number().int().optional(), fps: z.string().optional(), durationInFrames: z.number().int().optional() })
+          .optional()
+          .describe('Format changes, e.g. {"durationInFrames": 150}'),
+        audio: z.unknown().optional().describe('The whole sound setting: {tracks: [{media, at, from, to, volume, fadeIn, fadeOut, muted}], loudness: {normalize, target}}'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ piece: id, brief, values, reset, format, audio }) =>
+      run(async () => {
+        const pb = requirePieces();
+        const p = requireProject();
+        await gate(p, brief, 'aulve_set_params');
+        const before = await requirePiece(p, id);
+        const patch: PieceParamsPatch = { ...(values && { values }), ...(reset && { reset }), ...(format && { format: format as PieceParamsPatch['format'] }), ...(audio !== undefined && { audio: audio as PieceParamsPatch['audio'] }) };
+        if (!patch.values && !patch.reset && !patch.format && patch.audio === undefined) throw new AulveError('E_BAD_ARGUMENTS', 'Nothing to change', 'Pass values, reset, format or audio.');
+        const { result: piece, step } = await pb.history(p).change(id, agentSource(brief), () => setPieceParams(p, id, patch));
+        pb.changed(id, 'params');
+        const was = before.values ?? {};
+        const changed = Object.keys(piece.values ?? {}).filter((k) => JSON.stringify(piece.values?.[k]) !== JSON.stringify(was[k]));
+        return {
+          piece: id,
+          changed: changed.map((k) => ({ key: k, before: was[k], after: piece.values?.[k] })),
+          ...(JSON.stringify(before.format) !== JSON.stringify(piece.format) && { format: piece.format }),
+          values: piece.values,
+          ...(piece.issues.length > 0 && { issues: piece.issues }),
+          step: step?.n ?? null,
+          ...(step === null && { note: 'Nothing changed: the values were already so.' }),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'aulve_render_preview',
+    {
+      title: 'Preview frames of a piece',
+      description: [
+        `Draw chosen frames of a piece (as a render would, from its current files and values) and return them as one contact sheet labelled with frame addresses; each still is also saved under renders/.previews/<piece>/. At most ${MAX_PREVIEW_FRAMES} frames, at a lower resolution; no video is made.`,
+        'Use it to check your changes before a render. Needs no confirmed brief.',
+      ].join(' '),
+      inputSchema: {
+        piece: z.string().describe('Piece id'),
+        frames: z.array(z.union([z.number().int(), z.string()])).optional().describe('Frames: numbers or addresses on the piece\'s timeline ("01s05f", "#30", "1.5s", "-1f")'),
+        range: z.string().optional().describe('Instead of frames: a range ("00s00f..02s00f") sampled every `step` frames'),
+        step: z.number().int().min(1).optional().describe('With range: every n-th frame (default: 8 frames spread over the range)'),
+        max_width: z.number().int().min(64).max(1080).default(480).describe('Width of each still in pixels'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ piece: id, frames, range, step, max_width }, extra) => {
+      try {
+        const pb = requirePieces();
+        const p = requireProject();
+        const piece = await requirePiece(p, id);
+        const tl = pieceTimeline(piece);
+        const ctx = { media: { timeline: tl } };
+        let picks: number[];
+        if (frames && range) throw new AulveError('E_BAD_ARGUMENTS', 'Give frames or range, not both');
+        if (frames) {
+          picks = frames.map((f) => (typeof f === 'number' ? f : resolveAddress(f, ctx).start));
+        } else {
+          const r = range ? resolveAddress(range, ctx) : { start: 0, end: tl.count - 1 };
+          const n = r.end - r.start + 1;
+          const every = step ?? Math.max(1, Math.ceil(n / 8));
+          picks = [];
+          for (let f = r.start; f <= r.end && picks.length < MAX_PREVIEW_FRAMES; f += every) picks.push(f);
+          if (!step && picks[picks.length - 1] !== r.end && picks.length < MAX_PREVIEW_FRAMES) picks.push(r.end);
+        }
+        const result = await pb.preview(p, id, picks, { maxWidth: max_width }, extra.signal);
+        const answer = {
+          piece: id,
+          frames: result.frames.map((f) => ({ frame: f.frame, at: f.at, file: f.file })),
+          sheet: result.sheet.file,
+          drawn_at: `${result.format.width}x${result.format.height}`,
+          still_size: `${result.still.width}x${result.still.height}`,
+          ms: result.ms,
+          about: 'The sheet is below, each picture labelled with its frame address. Drawn from the piece\'s files and values as they are now.',
+        };
+        return await withImages(answer, [result.sheet.file]);
+      } catch (e) {
+        return errorResult(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'aulve_render',
+    {
+      title: 'Render a piece to video',
+      description: [
+        'Render a piece to a video file in renders/ (a background task the person also sees). For a brief the person has confirmed (or sent marked as not needing confirmation); otherwise E_NOT_CONFIRMED.',
+        'When it finishes, Aulve checks the file (black frames, loudness, sound start, a sync report) and writes renders/<file>.render.json with the values, options, brief and checks.',
+        `Follow it with aulve_task_status (wait_seconds up to ${MAX_WAIT_SECONDS}).`,
+      ].join(' '),
+      inputSchema: {
+        piece: z.string().describe('Piece id'),
+        brief: z.string().describe('The brief this render is for, e.g. b-0001'),
+        codec: z.enum(['h264', 'vp9', 'av1', 'prores']).default('h264').describe('h264 (MP4, default), vp9 (WebM), av1 (MP4), prores (MOV)'),
+        quality: z.enum(['draft', 'standard', 'high']).default('standard'),
+        alpha: z.boolean().default(false).describe('Transparent background (prores 4444 or vp9 only)'),
+        range: z.string().optional().describe('Only these frames, e.g. "00s00f..01s29f" (a quick check); defaults to the whole piece'),
+        wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).default(0),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ piece: id, brief, codec, quality, alpha, range, wait_seconds }, extra) =>
+      run(async () => {
+        const pb = requirePieces();
+        const p = requireProject();
+        await gate(p, brief, 'aulve_render');
+        const piece = await requirePiece(p, id);
+        let frames: { start: number; end: number } | undefined;
+        if (range) {
+          const r = resolveAddress(range, { media: { timeline: pieceTimeline(piece) } });
+          frames = { start: r.start, end: r.end };
+        }
+        const started = await pb.render(p, id, { codec, quality, alpha, ...(frames && { range: frames }) }, link(extra), brief);
+        const t = wait_seconds > 0 ? await b.tasks.wait(started.taskId, wait_seconds * 1000, extra.signal) : started;
+        return taskView(t);
+      }),
+  );
+
   return server;
+}
+
+/** The files of a piece's folder (hidden ones left out), at most 200. */
+async function pieceFiles(projectDir: string, rel: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (prefix: string): Promise<void> => {
+    for (const entry of await readdir(join(projectDir, ...rel.split('/'), ...(prefix ? prefix.split('/') : [])), { withFileTypes: true })) {
+      if (out.length >= 200 || entry.name.startsWith('.')) continue;
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) out.push(path);
+    }
+  };
+  await walk('');
+  return out.sort();
 }
 
 /** Below the 60 s default request timeout of the MCP SDK clients. */

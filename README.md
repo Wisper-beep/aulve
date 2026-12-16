@@ -12,7 +12,7 @@ Aulve is a desktop workbench for making and revising videos with AI agents. Inst
 
 It is useful without AI as well: the frame-accurate player, the annotations and the analysis tools (cuts, motion, beats, sync, contact sheets, comparison, tracking) work on their own.
 
-> **Status: early development.** What is described here works, and the test suites pass on Windows, macOS and Linux in CI, but day-to-day use so far has been on Windows 11. There are no installers or releases yet: build it from source (below). Templates and rendering (milestone M3) are in progress: templates with a live preview and a parameter panel work, and so does rendering them to MP4 (H.264, AV1), WebM (VP9) or ProRes, with a transparent background in ProRes 4444 and WebM. A piece can have several sounds from the project's media, mixed in when it is rendered and brought to −14 LUFS by default, and every render is checked (black frames, loudness, where the sound starts, the sync report). The built-in templates are next. File formats may still change while the version is 0.0.x.
+> **Status: early development.** What is described here works, and the test suites pass on Windows, macOS and Linux in CI, but day-to-day use so far has been on Windows 11. There are no installers or releases yet: build it from source (below). Templates and rendering (milestone M3) are in progress: templates with a live preview and a parameter panel work, and so does rendering them to MP4 (H.264, AV1), WebM (VP9) or ProRes, with a transparent background in ProRes 4444 and WebM. A piece can have several sounds from the project's media, mixed in when it is rendered and brought to −14 LUFS by default, and every render is checked (black frames, loudness, where the sound starts, the sync report). Every change to a piece is kept in its history, and agents can make, change, preview and render pieces over MCP. The built-in templates are next. File formats may still change while the version is 0.0.x.
 
 ## How it works
 
@@ -103,7 +103,7 @@ The token works like a password to your open project: do not paste it into issue
 
 **Working with the agent.** Send a brief from Aulve, then paste the hand-off text it copied into your agent's chat. The agent reads the brief (`aulve_get_active_brief`), looks at the frames and analysis it needs, and writes its interpretation (`aulve_write_interpretation`). You review it in Aulve; the agent reads your answer with `aulve_get_interpretation_feedback`.
 
-The server has 24 tools:
+The server has 30 tools:
 
 | Group | Tools |
 |---|---|
@@ -111,6 +111,9 @@ The server has 24 tools:
 | Briefs | `aulve_list_briefs`, `aulve_get_active_brief`, `aulve_get_brief`, `aulve_write_interpretation`, `aulve_get_interpretation_feedback` |
 | Annotations | `aulve_list_annotations`, `aulve_add_annotation`, `aulve_link_annotations` |
 | Analysis | `aulve_scan`, `aulve_audio`, `aulve_sync_report`, `aulve_frames`, `aulve_compare`, `aulve_track`, `aulve_edit_style`, `aulve_list_analysis`, `aulve_task_status`, `aulve_cancel_task` |
+| Pieces (templates) | `aulve_list_templates`, `aulve_get_template_schema`, `aulve_create_piece`, `aulve_set_params`, `aulve_render_preview`, `aulve_render` |
+
+Making a piece, changing its values and rendering it wait until you have confirmed the agent's interpretation of the brief (`E_NOT_CONFIRMED` until then), unless you sent the brief ticked "A small change: no need to confirm". A preview of a few frames needs no confirmation. Every change to a piece, by you, the agent or an edit of its files, is a step in its history (the History tab of the parameter panel), where you can compare any two steps and go back to one.
 
 **Without MCP.** A project is a plain folder. An agent that can only read and write files reads `briefs/*.brief.json` and writes `interpretations/<id>.interp.json`; Aulve checks the file and shows it the same way. Only you confirm an interpretation or mark a brief done, in Aulve.
 
