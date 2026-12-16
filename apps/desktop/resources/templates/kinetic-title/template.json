@@ -1,0 +1,167 @@
+{
+  "schema": "aulve.template/1",
+  "template": "kinetic-title",
+  "name": { "en": "Kinetic title", "zh-CN": "标题动效" },
+  "description": {
+    "en": "A title and subtitle that come in letter by letter, word by word, typed, faded or wiped, and go out again. Words in [brackets] take the accent colour.",
+    "zh-CN": "标题和副标题逐字、逐词、打字、淡入或擦除入场，再出场。用 [ ] 括起来的词显示成强调色。"
+  },
+  "version": "1",
+  "format": { "width": 1080, "height": 1920, "fps": "30", "durationInFrames": 150 },
+  "params": [
+    {
+      "key": "title",
+      "type": "text",
+      "default": "Ideas in\n[motion]",
+      "multiline": true,
+      "maxLength": 200,
+      "label": { "en": "Title", "zh-CN": "标题" },
+      "description": { "en": "One or more lines; [words in brackets] take the accent colour.", "zh-CN": "可以多行；用 [ ] 括起来的词显示成强调色。" },
+      "group": "text"
+    },
+    {
+      "key": "subtitle",
+      "type": "text",
+      "default": "Made with Aulve",
+      "maxLength": 200,
+      "label": { "en": "Subtitle", "zh-CN": "副标题" },
+      "description": { "en": "Left empty, there is none.", "zh-CN": "空着就不显示。" },
+      "group": "text"
+    },
+    {
+      "key": "font",
+      "type": "choice",
+      "default": "sans",
+      "options": [
+        { "value": "sans", "label": { "en": "Sans serif", "zh-CN": "无衬线" } },
+        { "value": "serif", "label": { "en": "Serif", "zh-CN": "衬线" } },
+        { "value": "mono", "label": { "en": "Monospace", "zh-CN": "等宽" } }
+      ],
+      "label": { "en": "Font", "zh-CN": "字体" },
+      "description": { "en": "The computer's own fonts of that kind.", "zh-CN": "用电脑自带的这类字体。" },
+      "group": "text"
+    },
+    {
+      "key": "fontFile",
+      "type": "text",
+      "default": "",
+      "maxLength": 200,
+      "label": { "en": "Font file", "zh-CN": "字体文件" },
+      "description": {
+        "en": "Your own font: put the file (.woff2, .woff, .ttf, .otf) in the piece's folder and give its path here, e.g. fonts/MyFont.ttf. Empty: the font above.",
+        "zh-CN": "用自己的字体：把字体文件（.woff2、.woff、.ttf、.otf）放进作品文件夹，在这里填它的路径，例如 fonts/MyFont.ttf。空着就用上面选的字体。"
+      },
+      "group": "text"
+    },
+    {
+      "key": "weight",
+      "type": "choice",
+      "default": "800",
+      "options": [
+        { "value": "400", "label": { "en": "Regular", "zh-CN": "常规" } },
+        { "value": "600", "label": { "en": "Semibold", "zh-CN": "半粗" } },
+        { "value": "800", "label": { "en": "Bold", "zh-CN": "粗" } },
+        { "value": "900", "label": { "en": "Black", "zh-CN": "特粗" } }
+      ],
+      "label": { "en": "Weight", "zh-CN": "字重" },
+      "group": "text"
+    },
+    { "key": "size", "type": "number", "default": 136, "min": 24, "max": 400, "step": 1, "unit": "px", "label": { "en": "Size", "zh-CN": "字号" }, "group": "text" },
+    { "key": "tracking", "type": "number", "default": -0.01, "min": -0.1, "max": 0.5, "step": 0.005, "unit": "em", "label": { "en": "Letter spacing", "zh-CN": "字间距" }, "group": "text" },
+    {
+      "key": "align",
+      "type": "choice",
+      "default": "center",
+      "options": [
+        { "value": "left", "label": { "en": "Left", "zh-CN": "左对齐" } },
+        { "value": "center", "label": { "en": "Centre", "zh-CN": "居中" } },
+        { "value": "right", "label": { "en": "Right", "zh-CN": "右对齐" } }
+      ],
+      "label": { "en": "Alignment", "zh-CN": "对齐" },
+      "group": "text"
+    },
+
+    { "key": "color", "type": "color", "default": "#f5f5f5", "label": { "en": "Text colour", "zh-CN": "文字颜色" }, "group": "look" },
+    { "key": "accent", "type": "color", "default": "#ffcf4a", "label": { "en": "Accent colour", "zh-CN": "强调色" }, "group": "look" },
+    {
+      "key": "backing",
+      "type": "choice",
+      "default": "none",
+      "options": [
+        { "value": "none", "label": { "en": "None", "zh-CN": "无" } },
+        { "value": "block", "label": { "en": "Block behind each line", "zh-CN": "每行色块" } },
+        { "value": "bar", "label": { "en": "Bar under the title", "zh-CN": "标题下划线条" } }
+      ],
+      "label": { "en": "Backing", "zh-CN": "衬底" },
+      "group": "look"
+    },
+    { "key": "backingColor", "type": "color", "default": "#8b6cff", "label": { "en": "Backing colour", "zh-CN": "衬底颜色" }, "group": "look" },
+    {
+      "key": "background",
+      "type": "color",
+      "default": "#101014",
+      "label": { "en": "Background", "zh-CN": "背景颜色" },
+      "description": { "en": "#00000000 is transparent: render with a transparent background (ProRes 4444 or WebM) to lay the title over other video.", "zh-CN": "#00000000 是透明：用透明背景渲染（ProRes 4444 或 WebM），就能把标题叠在别的视频上。" },
+      "group": "look"
+    },
+    {
+      "key": "backgroundMedia",
+      "type": "media",
+      "default": null,
+      "accept": ["image", "video"],
+      "label": { "en": "Background picture or video", "zh-CN": "背景素材" },
+      "description": { "en": "A picture or video of the project, filling the frame (a video plays along with the piece).", "zh-CN": "项目里的图片或视频，铺满画面（视频随作品一起播放）。" },
+      "group": "look"
+    },
+
+    {
+      "key": "position",
+      "type": "choice",
+      "default": "center",
+      "options": [
+        { "value": "center", "label": { "en": "Centre", "zh-CN": "居中" } },
+        { "value": "upper", "label": { "en": "Upper third", "zh-CN": "上三分之一" } },
+        { "value": "lower", "label": { "en": "Lower third", "zh-CN": "下三分之一" } },
+        { "value": "caption", "label": { "en": "Caption (bottom)", "zh-CN": "底部字幕位" } }
+      ],
+      "label": { "en": "Position", "zh-CN": "位置" },
+      "group": "layout"
+    },
+    { "key": "margin", "type": "number", "default": 8, "min": 0, "max": 30, "step": 0.5, "unit": "%", "label": { "en": "Safe margin", "zh-CN": "安全边距" }, "description": { "en": "Space kept free at the edges, as a share of the frame.", "zh-CN": "画面四边留出的空白，占画面的比例。" }, "group": "layout" },
+
+    {
+      "key": "enter",
+      "type": "choice",
+      "default": "rise",
+      "options": [
+        { "value": "pop", "label": { "en": "Letters pop in", "zh-CN": "逐字弹出" } },
+        { "value": "rise", "label": { "en": "Words slide up", "zh-CN": "逐词上滑" } },
+        { "value": "type", "label": { "en": "Typewriter", "zh-CN": "打字机" } },
+        { "value": "fade", "label": { "en": "Fade and scale", "zh-CN": "整体淡入缩放" } },
+        { "value": "wipe", "label": { "en": "Wipe", "zh-CN": "遮罩擦除" } }
+      ],
+      "label": { "en": "Entrance", "zh-CN": "入场方式" },
+      "group": "motion"
+    },
+    { "key": "enterFrames", "type": "integer", "default": 18, "min": 1, "max": 120, "unit": "f", "label": { "en": "Entrance length", "zh-CN": "入场时长" }, "description": { "en": "Of each letter or word; the whole title for fade and wipe.", "zh-CN": "每个字或词的时长；淡入和擦除是整个标题的时长。" }, "group": "motion" },
+    { "key": "stagger", "type": "integer", "default": 3, "min": 0, "max": 30, "unit": "f", "label": { "en": "Stagger", "zh-CN": "字间隔" }, "description": { "en": "Frames between one letter or word and the next.", "zh-CN": "相邻两个字或词开始的间隔帧数。" }, "group": "motion" },
+    { "key": "easing", "type": "easing", "default": "cubic-bezier(0.2, 0.8, 0.2, 1)", "label": { "en": "Easing", "zh-CN": "缓动" }, "group": "motion" },
+    { "key": "spring", "type": "boolean", "default": false, "label": { "en": "Use a spring", "zh-CN": "改用弹簧" }, "description": { "en": "Instead of the easing and entrance length: a spring with the stiffness and damping below.", "zh-CN": "不用缓动和入场时长，改用下面刚度和阻尼的弹簧。" }, "group": "motion" },
+    { "key": "stiffness", "type": "number", "default": 170, "min": 10, "max": 1000, "step": 1, "label": { "en": "Spring stiffness", "zh-CN": "弹簧刚度" }, "group": "motion" },
+    { "key": "damping", "type": "number", "default": 14, "min": 1, "max": 100, "step": 0.5, "label": { "en": "Spring damping", "zh-CN": "弹簧阻尼" }, "group": "motion" },
+    {
+      "key": "exit",
+      "type": "choice",
+      "default": "fade",
+      "options": [
+        { "value": "none", "label": { "en": "None", "zh-CN": "无" } },
+        { "value": "fade", "label": { "en": "Fade out", "zh-CN": "淡出" } },
+        { "value": "rise", "label": { "en": "Slide up and out", "zh-CN": "上滑淡出" } },
+        { "value": "reverse", "label": { "en": "Entrance backwards", "zh-CN": "入场倒放" } }
+      ],
+      "label": { "en": "Exit", "zh-CN": "出场方式" },
+      "group": "motion"
+    },
+    { "key": "exitFrames", "type": "integer", "default": 15, "min": 1, "max": 120, "unit": "f", "label": { "en": "Exit length", "zh-CN": "出场时长" }, "description": { "en": "Ends on the last frame of the piece.", "zh-CN": "在作品最后一帧结束。" }, "group": "motion" }
+  ]
+}
